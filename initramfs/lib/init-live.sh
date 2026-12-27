@@ -17,6 +17,38 @@ check_rootfs_hash() {
     ROOTFS_HASH="$(cat /rootfs.sha256)"
 }
 
+# verify_rootfs <mountpoint> <label>: check rootfs.sha256 before mounting.
+# Full hash with checkhash=1, otherwise a fast file compare. On success it
+# sets FOUND_MATCH=1 and returns 0. On failure it returns 1 and the caller
+# handles the umount/loop cleanup.
+verify_rootfs() {
+    local mnt="$1" label="$2"
+    if [ ! -f "$mnt/rootfs.sha256" ]; then
+        echo -e "${RED}[ERROR]${NC} rootfs.sha256 missing in ISO"
+        return 1
+    fi
+    if echo "$CMDLINE" | grep -q "checkhash=1"; then
+        echo -e "${YELLOW}[INFO]${NC} full rootfs hash verification"
+        CALC="$(sha256sum "$mnt/rootfs.squashfs" | awk '{print $1}')"
+        if [ "$CALC" = "$ROOTFS_HASH" ]; then
+            echo -e "${GREEN}[OK]${NC} rootfs.squashfs hash verified ($label)"
+        else
+            echo -e "${YELLOW}[WARN]${NC} rootfs hash mismatch ($label)"
+            return 1
+        fi
+    else
+        echo -e "${YELLOW}[INFO]${NC} fast hash check (file compare)"
+        if [ "$(cat "$mnt/rootfs.sha256")" = "$ROOTFS_HASH" ]; then
+            echo -e "${GREEN}[OK]${NC} rootfs.sha256 verified ($label)"
+        else
+            echo -e "${YELLOW}[WARN]${NC} rootfs hash mismatch ($label)"
+            return 1
+        fi
+    fi
+    FOUND_MATCH=1
+    return 0
+}
+
 setup_overlay() {
     if grep -q "zram=1" /proc/cmdline; then
         TOTAL_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
@@ -93,31 +125,10 @@ scan_devices() {
                 continue
             fi
             if [ -f "$ISO_MNT/rootfs.squashfs" ]; then
-                if [ ! -f "$ISO_MNT/rootfs.sha256" ]; then
-                    echo -e "${RED}[ERROR]${NC} rootfs.sha256 missing in ISO"
-                    umount "$ISO_MNT" 2>/dev/null; continue
+                if verify_rootfs "$ISO_MNT" "ISO"; then
+                    FOUND_DEV="$DEV"; break 2
                 fi
-                if echo "$CMDLINE" | grep -q "checkhash=1"; then
-                    echo -e "${YELLOW}[INFO]${NC} full rootfs hash verification"
-                    CALC="$(sha256sum "$ISO_MNT/rootfs.squashfs" | awk '{print $1}')"
-                    if [ "$CALC" = "$ROOTFS_HASH" ]; then
-                        echo -e "${GREEN}[OK]${NC} rootfs.squashfs hash verified (ISO)"
-                        FOUND_MATCH=1
-                    else
-                        echo -e "${YELLOW}[WARN]${NC} rootfs hash mismatch (ISO)"
-                        umount "$ISO_MNT" 2>/dev/null; continue
-                    fi
-                else
-                    echo -e "${YELLOW}[INFO]${NC} fast hash check (file compare)"
-                    if [ "$(cat "$ISO_MNT/rootfs.sha256")" = "$ROOTFS_HASH" ]; then
-                        echo -e "${GREEN}[OK]${NC} rootfs.sha256 verified (ISO)"
-                        FOUND_MATCH=1
-                    else
-                        echo -e "${YELLOW}[WARN]${NC} rootfs hash mismatch (ISO)"
-                        umount "$ISO_MNT" 2>/dev/null; continue
-                    fi
-                fi
-                FOUND_DEV="$DEV"; break 2
+                umount "$ISO_MNT" 2>/dev/null; continue
             fi
             ISO_LIST="$(ls "$ISO_MNT"/*.iso 2>/dev/null)"
             if [ "$VENTOY_MODE" = "1" ] && [ -n "$ISO_LIST" ]; then
@@ -127,29 +138,10 @@ scan_devices() {
                     LOOP="$(losetup -f "$ISO" && losetup -a | grep "$ISO" | sed 's/:.*//')" || continue
                     mount -o ro "$LOOP" "$ISO_TEST" 2>/dev/null || { losetup -d "$LOOP"; continue; }
                     if [ -f "$ISO_TEST/rootfs.squashfs" ]; then
-                        if [ ! -f "$ISO_TEST/rootfs.sha256" ]; then
-                            echo -e "${RED}[ERROR]${NC} rootfs.sha256 missing in ISO"
-                            umount "$ISO_TEST" 2>/dev/null; losetup -d "$LOOP" 2>/dev/null; continue
+                        if verify_rootfs "$ISO_TEST" "Ventoy"; then
+                            FOUND_DEV="ventoy_iso"; ISO_MNT="$ISO_TEST"; break 3
                         fi
-                        if echo "$CMDLINE" | grep -q "checkhash=1"; then
-                            CALC="$(sha256sum "$ISO_TEST/rootfs.squashfs" | awk '{print $1}')"
-                            if [ "$CALC" = "$ROOTFS_HASH" ]; then
-                                echo -e "${GREEN}[OK]${NC} rootfs.squashfs hash verified (Ventoy)"
-                                FOUND_MATCH=1
-                            else
-                                echo -e "${YELLOW}[WARN]${NC} rootfs hash mismatch (Ventoy)"
-                                umount "$ISO_TEST" 2>/dev/null; losetup -d "$LOOP" 2>/dev/null; continue
-                            fi
-                        else
-                            if [ "$(cat "$ISO_TEST/rootfs.sha256")" = "$ROOTFS_HASH" ]; then
-                                echo -e "${GREEN}[OK]${NC} rootfs.sha256 verified (Ventoy)"
-                                FOUND_MATCH=1
-                            else
-                                echo -e "${YELLOW}[WARN]${NC} rootfs hash mismatch (Ventoy)"
-                                umount "$ISO_TEST" 2>/dev/null; losetup -d "$LOOP" 2>/dev/null; continue
-                            fi
-                        fi
-                        FOUND_DEV="ventoy_iso"; ISO_MNT="$ISO_TEST"; break 3
+                        umount "$ISO_TEST" 2>/dev/null; losetup -d "$LOOP" 2>/dev/null; continue
                     fi
                     if [ "$FOUND_DEV" != "ventoy_iso" ]; then
                         umount "$ISO_TEST" 2>/dev/null
