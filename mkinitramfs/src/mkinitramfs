@@ -181,24 +181,6 @@ run_hooks pre-binaries
 # ----------------------------------------------------------
 # BINARIOS POR PERFIL
 # ----------------------------------------------------------
-case "$PROFILE" in
-  disk)
-    binfiles="sh cat cp dd killall ls mkdir mknod mount umount sed sleep ln rm uname readlink basename"
-    [ -x /usr/bin/udevadm ] && binfiles="$binfiles udevadm"
-
-    sbinfiles="modprobe blkid switch_root"
-    for f in mdadm mdmon udevd udevadm; do
-      [ -x /usr/sbin/$f ] && sbinfiles="$sbinfiles $f"
-    done
-    [ -x /usr/sbin/lvm ] && sbinfiles="$sbinfiles lvm dmsetup"
-    ;;
-  live|netinstall|embedded)
-    binfiles="sh cat cp dd ls mkdir mount umount sed sleep ln rm uname readlink basename"
-    sbinfiles="modprobe switch_root"
-    # mdev en lugar de udevd
-    ;;
-esac
-
 copy() {
   local file
   if [ "$2" = "lib" ]; then
@@ -302,33 +284,6 @@ if [ -f "$PROFILE_LIB" ]; then
   done
 fi
 
-# Fallback glibc legacy (previo a P0): con busybox obligatorio en todos los
-# perfiles estos bloques [ -z "$BB_BIN" ] son inalcanzables. Se conservan
-# por traza del formato init.in; eliminar en la limpieza 4b.
-if [ -z "$BB_BIN" ]; then
-for f in $binfiles; do
-  [ -x "/usr/bin/$f" ] || continue
-  ldd "/usr/bin/$f" | sed 's/\t//' | cut -d' ' -f1 >> "$unsorted"
-  copy "/usr/bin/$f" bin
-done
-
-for f in $sbinfiles; do
-  cmd=$(type -p "$f")
-  [ -n "$cmd" ] || continue
-  ldd "$cmd" | sed 's/\t//' | cut -d' ' -f1 >> "$unsorted"
-  copy "$cmd" sbin
-done
-fi
-
-# Binarios de udev/systemd (solo perfil disk, sin busybox)
-if [ -z "$BB_BIN" ] && [ "$PROFILE" = "disk" ]; then
-  if [ -x /usr/lib/udev/udevd ]; then
-    ldd /usr/lib/udev/udevd | sed 's/\t//' | cut -d' ' -f1 >> "$unsorted"
-  elif [ -x /usr/lib/systemd/systemd-udevd ]; then
-    ldd /usr/lib/systemd/systemd-udevd | sed 's/\t//' | cut -d' ' -f1 >> "$unsorted"
-  fi
-fi
-
 # Binarios reales retenidos en modo busybox (perfil disk): udev/lvm/mdadm
 # no tienen applet busybox → se copian del sistema junto a sus libs.
 if [ -n "$BB_BIN" ] && [ "$PROFILE" = "disk" ]; then
@@ -357,18 +312,6 @@ if [ "$PROFILE" = "disk" ] && [ -x /usr/sbin/lvm ]; then
              vgchange vgcreate vgrename vgscan vgck; do
     ln -sf lvm $WDIR/usr/sbin/$cmd
   done
-fi
-
-# Symlinks kmod (solo cuando NO usamos busybox: busybox ya provee modprobe/insmod/lsmod)
-if [ -z "$BB_BIN" ]; then
-  if [ -n "$KERNEL_VERSION" ] && [ -x /usr/bin/kmod ]; then
-    binfiles="$binfiles kmod"
-    ln -sf kmod $WDIR/usr/bin/lsmod
-    ln -sf kmod $WDIR/usr/bin/insmod
-  else
-    binfiles="$binfiles lsmod"
-    sbinfiles="$sbinfiles insmod"
-  fi
 fi
 
 # Bibliotecas únicas (vale para ambas ramas: glibc completa o solo las retenidas)
