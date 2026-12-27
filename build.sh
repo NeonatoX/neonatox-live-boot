@@ -111,6 +111,105 @@ relax_perms() {
     done
 }
 
+# ----------------------------------------------------------
+# find_mkinitramfs: locate the mkinitramfs script.
+# ----------------------------------------------------------
+find_mkinitramfs() {
+    local cand
+    for cand in \
+        "$SCRIPT_DIR/mkinitramfs/src/mkinitramfs" \
+        "$SCRIPT_DIR/../mkinitramfs/src/mkinitramfs" \
+        /usr/sbin/mkinitramfs \
+        /usr/bin/mkinitramfs; do
+        [ -x "$cand" ] && { echo "$cand"; return 0; }
+    done
+    return 1
+}
+
+# ----------------------------------------------------------
+# bin_to_tool: map a required binary to its tools/*.sh builder.
+# ----------------------------------------------------------
+bin_to_tool() {
+    case "$1" in
+        bash|zstd)                          echo "$1" ;;
+        mkfs.ext4|fsck.ext4)                echo "e2fsprogs" ;;
+        dropbear|dropbearkey)               echo "dropbear" ;;
+        wpa_supplicant|wpa_cli|wpa_passphrase) echo "wpa_supplicant" ;;
+        btrfs|mkfs.btrfs)                   echo "btrfsprogs" ;;
+        *)                                  echo "" ;;
+    esac
+}
+
+# ----------------------------------------------------------
+# ensure_tool <tool> <binary-path>
+# Mode auto: fetch primero, compila si falla.
+# Mode fetch/compile: solo una vía.
+# ----------------------------------------------------------
+ensure_tool() {
+    local tool="$1" bin="$2"
+    [ -f "$bin" ] && return 0
+    echo -e "${YELLOW}[INFO]${NC} $tool not found at $bin"
+    case "$TOOLS_MODE" in
+        compile)
+            "$SCRIPT_DIR/build-tools.sh" "--$tool" || true
+            ;;
+        fetch)
+            "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" || true
+            ;;
+        *)
+            "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" && return 0
+            "$SCRIPT_DIR/build-tools.sh" "--$tool" || true
+            ;;
+    esac
+    if [ ! -f "$bin" ]; then
+        echo -e "${RED}[FATAL]${NC} $tool still missing after ensure_tool"
+        return 1
+    fi
+    echo -e "${GREEN}[OK]${NC} $tool ready"
+}
+
+# ----------------------------------------------------------
+# ensure_profile_tools <profile> <tools-dir>
+# Reads PROFILE_REQUIRES from initramfs/lib/init-<profile>.sh so the
+# tool list lives in one place.
+# ----------------------------------------------------------
+ensure_profile_tools() {
+    local profile="$1" tools_dir="$2" bin tool
+    local lib
+    case "$profile" in
+        netinstall) lib="$SCRIPT_DIR/initramfs/lib/init-net.sh" ;;
+        *)          lib="$SCRIPT_DIR/initramfs/lib/init-$profile.sh" ;;
+    esac
+    [ -f "$lib" ] || return 0
+    local requires
+    requires=$(sed -n 's/^PROFILE_REQUIRES="\(.*\)"$/\1/p' "$lib")
+    for bin in $requires; do
+        [ -f "$tools_dir/$bin" ] && continue
+        tool=$(bin_to_tool "$bin")
+        [ -n "$tool" ] || continue
+        echo -e "${YELLOW}[INFO]${NC} ${profile}: ensuring $tool ($bin)..."
+        ensure_tool "$tool" "$tools_dir/$bin" || true
+    done
+}
+
+# ----------------------------------------------------------
+# make_iso <output.iso>: pack $ISO_DIR into a hybrid BIOS+UEFI ISO.
+# ----------------------------------------------------------
+make_iso() {
+    local out="$1"
+    xorriso -as mkisofs \
+      -iso-level 3 \
+      -o "$out" \
+      -V "$LABEL" \
+      -b boot/grub/i386-pc/eltorito.img \
+        -no-emul-boot -boot-load-size 4 -boot-info-table \
+      -eltorito-catalog boot/grub/i386-pc/boot.cat \
+      -eltorito-alt-boot \
+         -e EFI/BOOT/BOOTX64.EFI \
+         -no-emul-boot \
+      "$ISO_DIR"
+}
+
 BOOT_DIR="$ISO_DIR/boot"
 GRUB_DIR="$BOOT_DIR/grub"
 EFI_DIR="$ISO_DIR/EFI/BOOT"
@@ -311,22 +410,23 @@ if [ "$EMBEDDED_MODE" = true ]; then
     fi
     echo -e "${GREEN}[OK]${NC} busybox ready ($BUSYBOX_BIN)"
 
-    # Tools del perfil (PROFILE_REQUIRES) en el dir de la arch
+    # Tools del perfil: la lista vive en init-embedded.sh (PROFILE_REQUIRES).
     # armhf: nunca se auto-construye (toolchain externo); error claro.
-    EMBED_TOOLS="bash:bash e2fsprogs:mkfs.ext4 dropbear:dropbear \
-wpa_supplicant:wpa_supplicant zstd:zstd btrfsprogs:btrfs"
-    for spec in $EMBED_TOOLS; do
-        tool="${spec%%:*}"
-        bin="$TOOLS_ARCH_DIR/${spec##*:}"
-        if [ ! -f "$bin" ]; then
+    EMBED_LIB="$SCRIPT_DIR/initramfs/lib/init-embedded.sh"
+    EMBED_REQUIRES="$(sed -n 's/^PROFILE_REQUIRES="\(.*\)"$/\1/p' "$EMBED_LIB")"
+    for bin in $EMBED_REQUIRES; do
+        tool="$(bin_to_tool "$bin")"
+        [ -n "$tool" ] || continue
+        bin_path="$TOOLS_ARCH_DIR/$bin"
+        if [ ! -f "$bin_path" ]; then
             if [ "$EMBED_ARCH" = "armhf" ]; then
-                echo -e "${RED}[ERROR]${NC} $bin no existe" >&2
+                echo -e "${RED}[ERROR]${NC} $bin_path no existe" >&2
                 echo -e "${YELLOW}[HINT]${NC} Ejecute: ./build-tools.sh --target ARMHF --$tool" >&2
                 exit 1
             fi
             echo -e "${YELLOW}[INFO]${NC} Embedded: buscando $tool nativo..."
-            "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" && [ -f "$bin" ] || "$SCRIPT_DIR/build-tools.sh" "--$tool"
-            [ -f "$bin" ] || { echo -e "${RED}[ERROR]${NC} $tool no disponible en $bin" >&2; exit 1; }
+            "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" && [ -f "$bin_path" ] || "$SCRIPT_DIR/build-tools.sh" "--$tool"
+            [ -f "$bin_path" ] || { echo -e "${RED}[ERROR]${NC} $tool no disponible en $bin_path" >&2; exit 1; }
         fi
     done
 
@@ -358,22 +458,11 @@ wpa_supplicant:wpa_supplicant zstd:zstd btrfsprogs:btrfs"
     echo -e "${GREEN}[OK]${NC} keys + marcador listos (ganan los que trae la imagen)"
 
     # mkinitramfs --profile embedded → vierta el árbol
-    MKINITRAMFS=""
-    for cand in \
-        "$SCRIPT_DIR/mkinitramfs/src/mkinitramfs" \
-        "$SCRIPT_DIR/../mkinitramfs/src/mkinitramfs" \
-        /usr/sbin/mkinitramfs \
-        /usr/bin/mkinitramfs; do
-        if [ -x "$cand" ]; then
-            MKINITRAMFS="$cand"
-            break
-        fi
-    done
-    if [ -z "$MKINITRAMFS" ]; then
+    MKINITRAMFS="$(find_mkinitramfs)" || {
         echo -e "${RED}[ERROR]${NC} mkinitramfs no encontrado"
         echo "Esperado en $SCRIPT_DIR/mkinitramfs/src/mkinitramfs"
         exit 1
-    fi
+    }
 
     export EXTRA_DIR="$EXTRA_DIR"
     echo -e "${YELLOW}[INFO]${NC} Running mkinitramfs --profile embedded..."
@@ -509,17 +598,7 @@ if [ "$MAKE_ISO_ONLY" = true ]; then
     done
 
     echo -e "${YELLOW}[INFO]${NC} Building final ISO..."
-    xorriso -as mkisofs \
-      -iso-level 3 \
-      -o "$OUTDIR/${ISO_NAME}-${VERSION}-${ARCH}.iso" \
-      -V "$LABEL" \
-      -b boot/grub/i386-pc/eltorito.img \
-        -no-emul-boot -boot-load-size 4 -boot-info-table \
-      -eltorito-catalog boot/grub/i386-pc/boot.cat \
-      -eltorito-alt-boot \
-         -e EFI/BOOT/BOOTX64.EFI \
-         -no-emul-boot \
-      "$ISO_DIR"
+    make_iso "$OUTDIR/${ISO_NAME}-${VERSION}-${ARCH}.iso"
 
     echo "============================================"
     echo -e "${YELLOW}ISO READY${NC}:"
@@ -701,34 +780,6 @@ BASH_BIN="$SCRIPT_DIR/tools/output/bash"
 BUILD_TOOLS="$SCRIPT_DIR/build-tools.sh"
 
 # ----------------------------------------------------------
-# ensure_tool <tool> <binary-path>
-# Mode auto: fetch primero, compila si falla.
-# Mode fetch/compile: solo una vía.
-# ----------------------------------------------------------
-ensure_tool() {
-    local tool="$1" bin="$2"
-    [ -f "$bin" ] && return 0
-    echo -e "${YELLOW}[INFO]${NC} $tool not found at $bin"
-    case "$TOOLS_MODE" in
-        compile)
-            "$SCRIPT_DIR/build-tools.sh" "--$tool" || true
-            ;;
-        fetch)
-            "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" || true
-            ;;
-        *)
-            "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" && return 0
-            "$SCRIPT_DIR/build-tools.sh" "--$tool" || true
-            ;;
-    esac
-    if [ ! -f "$bin" ]; then
-        echo -e "${RED}[FATAL]${NC} $tool still missing after ensure_tool"
-        return 1
-    fi
-    echo -e "${GREEN}[OK]${NC} $tool ready"
-}
-
-# ----------------------------------------------------------
 # 1. Ensure + validate busybox
 # ----------------------------------------------------------
 if [ ! -f "$BUSYBOX_BIN" ]; then
@@ -751,28 +802,12 @@ fi
 echo -e "${GREEN}[OK]${NC} busybox validated"
 
 # ----------------------------------------------------------
-# 2. Auto-build netinstall tools if needed
+# 2. Auto-build profile tools if needed (list from PROFILE_REQUIRES)
 # ----------------------------------------------------------
 if [ "$NETINSTALL_MODE" = true ]; then
-    echo -e "${YELLOW}[INFO]${NC} Netinstall: ensuring static bash..."
-    [ ! -f "$SCRIPT_DIR/tools/output/bash" ] && ensure_tool bash "$SCRIPT_DIR/tools/output/bash" || true
-    echo -e "${YELLOW}[INFO]${NC} Netinstall: ensuring e2fsprogs..."
-    [ ! -f "$SCRIPT_DIR/tools/output/mkfs.ext4" ] && ensure_tool e2fsprogs "$SCRIPT_DIR/tools/output/mkfs.ext4" || true
-    echo -e "${YELLOW}[INFO]${NC} Netinstall: ensuring dropbear..."
-    [ ! -f "$SCRIPT_DIR/tools/output/dropbear" ] && ensure_tool dropbear "$SCRIPT_DIR/tools/output/dropbear" || true
-    echo -e "${YELLOW}[INFO]${NC} Netinstall: ensuring wpa_supplicant..."
-    [ ! -f "$SCRIPT_DIR/tools/output/wpa_supplicant" ] && ensure_tool wpa_supplicant "$SCRIPT_DIR/tools/output/wpa_supplicant" || true
-    echo -e "${YELLOW}[INFO]${NC} Netinstall: ensuring static zstd..."
-    [ ! -f "$SCRIPT_DIR/tools/output/zstd" ] && ensure_tool zstd "$SCRIPT_DIR/tools/output/zstd" || true
-    echo -e "${YELLOW}[INFO]${NC} Netinstall: ensuring btrfs-progs..."
-    [ ! -f "$SCRIPT_DIR/tools/output/btrfs" ] && ensure_tool btrfsprogs "$SCRIPT_DIR/tools/output/btrfs" || true
-fi
-
-if [ "$NETINSTALL_MODE" = false ]; then
-    echo -e "${YELLOW}[INFO]${NC} Live: ensuring static zstd..."
-    [ ! -f "$SCRIPT_DIR/tools/output/zstd" ] && ensure_tool zstd "$SCRIPT_DIR/tools/output/zstd" || true
-    echo -e "${YELLOW}[INFO]${NC} Live: ensuring btrfs-progs..."
-    [ ! -f "$SCRIPT_DIR/tools/output/btrfs" ] && ensure_tool btrfsprogs "$SCRIPT_DIR/tools/output/btrfs" || true
+    ensure_profile_tools netinstall "$SCRIPT_DIR/tools/output"
+else
+    ensure_profile_tools live "$SCRIPT_DIR/tools/output"
 fi
 
 # ----------------------------------------------------------
@@ -845,24 +880,12 @@ fi
 # ----------------------------------------------------------
 # 4. Call mkinitramfs
 # ----------------------------------------------------------
-MKINITRAMFS=""
-for candidate in \
-    "$SCRIPT_DIR/mkinitramfs/src/mkinitramfs" \
-    "$SCRIPT_DIR/../mkinitramfs/src/mkinitramfs" \
-    /usr/sbin/mkinitramfs \
-    /usr/bin/mkinitramfs; do
-    if [ -x "$candidate" ]; then
-        MKINITRAMFS="$candidate"
-        break
-    fi
-done
-
-if [ -z "$MKINITRAMFS" ]; then
+MKINITRAMFS="$(find_mkinitramfs)" || {
     echo -e "${RED}[ERROR]${NC} mkinitramfs not found"
     echo "Expected at $SCRIPT_DIR/mkinitramfs/src/mkinitramfs"
     echo "or installed system-wide (mkinitramfs)"
     exit 1
-fi
+}
 
 export EXTRA_DIR="$EXTRA_DIR"
 
@@ -1054,17 +1077,7 @@ if [ "$SYSTEM_MUSL" = true ]; then
     ISO_NAME="${ISO_NAME}-musl"
 fi
 
-xorriso -as mkisofs \
-  -iso-level 3 \
-  -o "$OUTDIR/${ISO_NAME}-${VERSION}-${ARCH}.iso" \
-  -V "$LABEL" \
-  -b boot/grub/i386-pc/eltorito.img \
-    -no-emul-boot -boot-load-size 4 -boot-info-table \
-  -eltorito-catalog boot/grub/i386-pc/boot.cat \
-  -eltorito-alt-boot \
-     -e EFI/BOOT/BOOTX64.EFI \
-     -no-emul-boot \
-  "$ISO_DIR"
+make_iso "$OUTDIR/${ISO_NAME}-${VERSION}-${ARCH}.iso"
 
 echo "============================================"
 echo -e "${YELLOW}ISO READY${NC}:"
