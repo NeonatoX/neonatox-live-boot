@@ -1,14 +1,8 @@
 #!/bin/sh
 set -e
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
-
-echo -e "${YELLOW}[INFO]${NC} Searching for musl compiler..."
 . "$TOOLS_DIR/lib-cross.sh"
-resolve_compiler || exit 1
-echo -e "${YELLOW}[INFO]${NC} Using compiler: $MUSLGCC"
-
-cd "$SRC_DIR"
+tool_begin
 JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 DEPS_PREFIX="/tmp/btrfs-deps${CROSS_ARCH:+-$CROSS_ARCH}"
 rm -rf "$DEPS_PREFIX"
