@@ -217,38 +217,60 @@ fetch_tool() {
         return 1
     fi
 
-    for b in $(tool_binaries "$TOOL"); do
-        rm -f "$OUT_DIR/$b"
-        unzip_cmd -o "$TMP" "$b" -d "$OUT_DIR" >/dev/null 2>&1 || {
-            echo "[ERROR] failed to extract $b from zip"
-            rm -f "$TMP"
+    BINS="$(tool_binaries "$TOOL")"
+    EXDIR="$OUT_DIR/.extract-$TOOL-$$"
+    rm -rf "$EXDIR"
+    mkdir -p "$EXDIR"
+
+    for b in $BINS; do
+        unzip_cmd -o "$TMP" "$b" -d "$EXDIR" >/dev/null 2>&1 || {
+            echo "[ERROR] failed to extract $b from zip" >&2
+            rm -rf "$EXDIR" "$TMP"
+            return 1
+        }
+        [ -f "$EXDIR/$b" ] || {
+            echo "[ERROR] archive missing $b after extraction" >&2
+            rm -rf "$EXDIR" "$TMP"
             return 1
         }
     done
     rm -f "$TMP"
 
-    echo "$VER" > "$OUT_DIR/$TOOL.version"
-
-    for b in $(tool_binaries "$TOOL"); do
-        file "$OUT_DIR/$b" | grep -q "statically linked" || {
-            echo "[ERROR] $b is not statically linked"
+    # Validate all extracted binaries before replacing current ones
+    for b in $BINS; do
+        file "$EXDIR/$b" | grep -q "statically linked" || {
+            echo "[ERROR] $b is not statically linked" >&2
+            rm -rf "$EXDIR"
             return 1
         }
         case "$ARCH_REQ" in
             armhf|arm)
-                file "$OUT_DIR/$b" | grep -q "ARM" || {
-                    echo "[ERROR] $b is not an ARM binary"
+                file "$EXDIR/$b" | grep -q "ARM" || {
+                    echo "[ERROR] $b is not an ARM binary" >&2
+                    rm -rf "$EXDIR"
                     return 1
                 }
             ;;
             aarch64|arm64)
-                file "$OUT_DIR/$b" | grep -q "aarch64" || {
-                    echo "[ERROR] $b is not an aarch64 binary"
+                file "$EXDIR/$b" | grep -q "aarch64" || {
+                    echo "[ERROR] $b is not an aarch64 binary" >&2
+                    rm -rf "$EXDIR"
                     return 1
                 }
             ;;
         esac
     done
+
+    for b in $BINS; do
+        mv -f "$EXDIR/$b" "$OUT_DIR/$b" || {
+            echo "[ERROR] failed to install $b into $OUT_DIR" >&2
+            rm -rf "$EXDIR"
+            return 1
+        }
+    done
+    rm -rf "$EXDIR"
+
+    echo "$VER" > "$OUT_DIR/$TOOL.version"
 
     relax_perms "$OUT_DIR"
     echo "[OK] $TOOL fetched from $TAG ($ASSET)"

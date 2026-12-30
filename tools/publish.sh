@@ -87,33 +87,52 @@ SELECTED=""
 for a in $SELECTED_ARGS; do
     a="${a#--}"
     if [ "$a" = "all" ]; then
-        SELECTED="$AVAILABLE_TOOLS"
-        break
+        SELECTED="$SELECTED $AVAILABLE_TOOLS"
+    else
+        SELECTED="$SELECTED $a"
     fi
-    SELECTED="$SELECTED $a"
 done
+# Dedupe while preserving order
+UNIQUE=""
+for t in $SELECTED; do
+    case " $UNIQUE " in
+        *" $t "*) ;;
+        *) UNIQUE="$UNIQUE $t" ;;
+    esac
+done
+SELECTED="${UNIQUE# }"
 [ -n "$SELECTED" ] || SELECTED="$AVAILABLE_TOOLS"
 
 # ----------------------------------------------------------
 # 1. Package + manifest
 # ----------------------------------------------------------
 PACKAGED=""
+FAILED=""
 for t in $SELECTED; do
     t="${t#--}"
     case " $AVAILABLE_TOOLS " in
         *" $t "*)
             if package_tool "$t"; then
-                manifest_add "$t"
                 PACKAGED="$PACKAGED $t"
+            else
+                FAILED="$FAILED $t"
             fi
         ;;
         *)
             echo "[WARN] unknown tool: $t"
+            FAILED="$FAILED $t"
         ;;
     esac
 done
 
+if [ -n "$FAILED" ]; then
+    echo "[ERROR] packaging failed for:$FAILED" >&2
+    exit 1
+fi
 [ -n "$PACKAGED" ] || { echo "[ERROR] nothing to publish (no built binaries)"; exit 1; }
+for t in $PACKAGED; do
+    manifest_add "$t" || { echo "[ERROR] manifest update failed for $t" >&2; exit 1; }
+done
 
 # ----------------------------------------------------------
 # 2. Find or create release for TOOLS_TAG
@@ -145,6 +164,7 @@ echo "[INFO] Release ID: $RELEASE_ID"
 # ----------------------------------------------------------
 # 3. Upload assets
 # ----------------------------------------------------------
+UPLOAD_FAILED=""
 for t in $PACKAGED; do
     VER="$(tool_version "$t")"
     ARCH="$(detect_arch)"
@@ -152,7 +172,7 @@ for t in $PACKAGED; do
     ASSET="neonatox-$t-$VER-$ARCH-$REV.zip"
     ZIP="$TOOLS_DIR/dist/$ASSET"
 
-    [ -f "$ZIP" ] || { echo "[WARN] missing $ZIP"; continue; }
+    [ -f "$ZIP" ] || { echo "[WARN] missing $ZIP"; UPLOAD_FAILED="$UPLOAD_FAILED $t"; continue; }
 
     echo "[INFO] Uploading $ASSET ..."
     OUT="$(curl -s -X POST \
@@ -186,11 +206,18 @@ for t in $PACKAGED; do
             echo "[OK] $ASSET replaced"
         else
             echo "[WARN] $ASSET replace response: $(echo "$OUT" | head -c 200)"
+            UPLOAD_FAILED="$UPLOAD_FAILED $t"
         fi
     else
         echo "[WARN] $ASSET upload response: $(echo "$OUT" | head -c 200)"
+        UPLOAD_FAILED="$UPLOAD_FAILED $t"
     fi
 done
+
+if [ -n "$UPLOAD_FAILED" ]; then
+    echo "[ERROR] upload failed for:$UPLOAD_FAILED" >&2
+    exit 1
+fi
 
 echo "[DONE] Published $TOOLS_TAG. Manifest: $TOOLS_DIR/releases.sha256"
 echo "      Commit the manifest bump on the branch you want to consume these tools."
