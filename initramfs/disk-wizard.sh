@@ -396,7 +396,7 @@ do_format() {
 
     if [ -n "$SWAP_PART" ]; then
         echo -e "  ${YELLOW}Formatting $SWAP_PART (swap)...${NC}"
-        mkswap "$SWAP_PART" >/dev/null 2>&1 || echo -e "  ${YELLOW}mkswap warning${NC}"
+        mkswap "$SWAP_PART" >/dev/null 2>&1 || die "mkswap failed on $SWAP_PART"
         echo -e "  ${GREEN}$SWAP_PART formatted as swap${NC}"
     fi
 }
