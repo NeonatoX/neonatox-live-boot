@@ -72,6 +72,20 @@ partitions_on() {
     LC_ALL=C fdisk -l "$1" 2>/dev/null | tail -n +6 | grep -E '^/dev' | awk '{print $1}'
 }
 
+# Partition device name: /dev/sda -> /dev/sda1, /dev/nvme0n1 -> /dev/nvme0n1p1
+disk_part() {
+    case "$1" in
+        *[0-9]) printf '%sp%s' "$1" "$2" ;;
+        *)      printf '%s%s' "$1" "$2" ;;
+    esac
+}
+
+# Normalize a fdisk size argument (accepts "50G" or "+50G")
+clean_size() {
+    local s="${1#+}"
+    printf '%s' "$s"
+}
+
 select_disk() {
     local disks="" d i=1 chosen
     echo -e "${YELLOW}Scanning disks...${NC}"
@@ -161,9 +175,10 @@ confirm_partition_table() {
 }
 
 run_fdisk() {
-    local script="$1"
-    printf "%b" "$script" | fdisk "$DISK" >/dev/null 2>&1
+    local script="$1" rc=0
+    printf "%b" "$script" | fdisk "$DISK" >/dev/null 2>&1 || rc=$?
     sleep 1
+    return $rc
 }
 
 wait_for_part() {
@@ -177,12 +192,31 @@ wait_for_part() {
 }
 
 do_auto() {
-    local script disk_mb root_part_size next=1
+    local script disk_mb next=1
+    local root_arg="" swap_arg=""
 
     step "Partition scheme"
-    echo "  Auto: single ext4 root + optional swap${EFI:+ + EFI System}"
+    if [ "$EFI" = 1 ]; then
+        echo "  Auto: single ext4 root + EFI System + optional swap"
+    else
+        echo "  Auto: single ext4 root + optional swap"
+    fi
     echo ""
     select_yesno "Create swap partition?" && SWAP="y" || SWAP="n"
+
+    # Swap size (partition is created before root so root gets remaining space)
+    if [ "$SWAP" = "y" ]; then
+        disk_mb=$(($(disk_bytes "$DISK") / 1048576))
+        local swap_default=$(( disk_mb / 10 ))
+        [ "$swap_default" -gt 8192 ] && swap_default=8192
+        [ "$swap_default" -lt 512 ] && swap_default=512
+        swap_default="${swap_default}M"
+        read -r -p "  Swap size (default ${swap_default}): " SWAP_SIZE
+        [ -z "$SWAP_SIZE" ] && SWAP_SIZE="$swap_default"
+        swap_arg="+$(clean_size "$SWAP_SIZE")"
+    fi
+
+    [ -n "$ROOT_SIZE" ] && root_arg="+$(clean_size "$ROOT_SIZE")"
 
     script=""
     # Partition table type
@@ -195,42 +229,26 @@ do_auto() {
         next=$((next + 1))
     fi
 
-    # Root partition
-    if [ "$SWAP" = "y" ] || [ -n "$ROOT_SIZE" ]; then
-        if [ "$GPT" = 1 ]; then
-            script="${script}n\n${next}\n\n${ROOT_SIZE:++${ROOT_SIZE}}\n"
-        else
-            script="${script}n\np\n${next}\n\n${ROOT_SIZE:++${ROOT_SIZE}}\n"
-        fi
-        next=$((next + 1))
-    else
-        # Single root takes all
-        if [ "$GPT" = 1 ]; then
-            script="${script}n\n${next}\n\n\n"
-        else
-            script="${script}n\np\n${next}\n\n\n"
-        fi
-        next=$((next + 1))
-    fi
-
-    # Swap partition
+    # Swap partition (before root: root takes remaining space)
     if [ "$SWAP" = "y" ]; then
-        disk_mb=$(($(disk_bytes "$DISK") / 1048576))
-        local swap_default=$(( disk_mb / 10 ))
-        [ "$swap_default" -gt 8192 ] && swap_default=8192
-        [ "$swap_default" -lt 512 ] && swap_default=512
-        swap_default="${swap_default}M"
-        read -r -p "  Swap size (default ${swap_default}): " SWAP_SIZE
-        [ -z "$SWAP_SIZE" ] && SWAP_SIZE="$swap_default"
         if [ "$GPT" = 1 ]; then
-            script="${script}n\n${next}\n\n+${SWAP_SIZE}\n"
+            script="${script}n\n${next}\n\n${swap_arg}\n"
             script="${script}t\n${next}\n19\n"
         else
-            script="${script}n\np\n${next}\n\n+${SWAP_SIZE}\n"
+            script="${script}n\np\n${next}\n\n${swap_arg}\n"
             script="${script}t\n${next}\n82\n"
         fi
         next=$((next + 1))
     fi
+
+    # Root partition (remaining space unless ROOT_SIZE was set)
+    if [ "$GPT" = 1 ]; then
+        script="${script}n\n${next}\n\n${root_arg}\n"
+    else
+        script="${script}n\np\n${next}\n\n${root_arg}\n"
+    fi
+    next=$((next + 1))
+
     script="${script}w\n"
 
     step "Confirmation"
@@ -245,32 +263,29 @@ do_auto() {
 
     step "Partitioning"
     echo -e "  ${YELLOW}Writing partition table...${NC}"
-    run_fdisk "$script"
+    run_fdisk "$script" || die "fdisk failed"
     echo -e "  ${GREEN}Partition table written${NC}"
 
-    # Set partition variables
+    # Set partition variables (same order as the fdisk script)
     local p=1
-    [ "$EFI" = 1 ] && { EFI_PART="${DISK}${p}"; p=$((p + 1)); } || EFI_PART=""
-    ROOT_PART="${DISK}${p}"; p=$((p + 1))
+    EFI_PART=""
+    if [ "$EFI" = 1 ]; then
+        EFI_PART="$(disk_part "$DISK" "$p")"
+        p=$((p + 1))
+    fi
     SWAP_PART=""
-    [ "$SWAP" = "y" ] && { SWAP_PART="${DISK}${p}"; p=$((p + 1)); }
+    if [ "$SWAP" = "y" ]; then
+        SWAP_PART="$(disk_part "$DISK" "$p")"
+        p=$((p + 1))
+    fi
+    ROOT_PART="$(disk_part "$DISK" "$p")"
 
     # Wait for kernel to detect partitions
     echo -e "  ${YELLOW}Waiting for partitions...${NC}"
-    local all_parts="$ROOT_PART $SWAP_PART $EFI_PART"
-    for part in $all_parts; do
+    partprobe "$DISK" 2>/dev/null || true
+    for part in "$ROOT_PART" "$SWAP_PART" "$EFI_PART"; do
         [ -z "$part" ] && continue
-        # Try with p prefix for NVMe/mmcblk
-        wait_for_part "$part" || {
-            case "$DISK" in *nvme*|*mmcblk*) part="${DISK}p${part##*[!0-9]}"; wait_for_part "$part" || true ;; esac
-        }
-    done
-    # Re-check with correct naming
-    for part in $ROOT_PART $SWAP_PART $EFI_PART; do
-        [ -b "$part" ] && continue
-        case "$DISK" in *nvme*|*mmcblk*) 
-            eval "${part##*/}_PART=\"${DISK}p${part##*[!0-9]}\"" 2>/dev/null || true
-        ;; esac
+        wait_for_part "$part" || die "Partition $part not detected"
     done
     echo -e "  ${GREEN}Partitions ready${NC}"
 }
@@ -281,9 +296,17 @@ do_manual() {
     echo ""
     read -r -p "  Root partition size: " ROOT_SIZE
     select_yesno "Create swap partition?" && SWAP="y" || SWAP="n"
-    [ "$SWAP" = "y" ] && read -r -p "  Swap size: " SWAP_SIZE
+    if [ "$SWAP" = "y" ]; then
+        if [ -z "$ROOT_SIZE" ]; then
+            die "Root partition size is required when creating swap (leave space for swap)"
+        fi
+        read -r -p "  Swap size (e.g. +2G, empty = remaining): " SWAP_SIZE
+    fi
 
     local script="" next=1
+    local root_arg=""
+    [ -n "$ROOT_SIZE" ] && root_arg="+$(clean_size "$ROOT_SIZE")"
+
     # Partition table type
     [ "$GPT" = 1 ] && script="${script}g\n" || script="${script}o\n"
 
@@ -294,46 +317,26 @@ do_manual() {
         next=$((next + 1))
     fi
 
-    # Single partition (root only, no swap)
-    if [ "$SWAP" != "y" ] && [ -z "$ROOT_SIZE" ]; then
-        if [ "$GPT" = 1 ]; then
-            script="${script}n\n${next}\n\n\nw\n"
-        else
-            script="${script}n\np\n${next}\n\n\nw\n"
-        fi
-        run_fdisk "$script"
-        ROOT_PART="${DISK}${next}"
-        SWAP_PART=""
-        wait_for_part "$ROOT_PART" || {
-            case "$DISK" in *nvme*|*mmcblk*) ROOT_PART="${DISK}p${next}" ;; esac
-            wait_for_part "$ROOT_PART" || die "Partition $ROOT_PART not detected"
-        }
-        step "Confirmation"
-        echo "  Table: $PARTTABLE"
-        echo "  Disk: $DISK ($(disk_size_str "$DISK"))"
-        [ "$EFI" = 1 ] && echo "  Partition 1: EFI System - 512M"
-        echo "  Root: ext4 - 100% of disk"
-        confirm_partition_table
-        echo "... already written: single partition"
-        return
-    fi
-
     # Root partition
     local root_part_num=$next
     if [ "$GPT" = 1 ]; then
-        script="${script}n\n${next}\n\n${ROOT_SIZE:++${ROOT_SIZE}}\n"
+        script="${script}n\n${next}\n\n${root_arg}\n"
     else
-        script="${script}n\np\n${next}\n\n${ROOT_SIZE:++${ROOT_SIZE}}\n"
+        script="${script}n\np\n${next}\n\n${root_arg}\n"
     fi
     next=$((next + 1))
 
     # Swap partition
+    local swap_part_num=""
     if [ "$SWAP" = "y" ]; then
+        swap_part_num=$next
+        local swap_arg=""
+        [ -n "$SWAP_SIZE" ] && swap_arg="+$(clean_size "$SWAP_SIZE")"
         if [ "$GPT" = 1 ]; then
-            [ -n "$SWAP_SIZE" ] && script="${script}n\n${next}\n\n+${SWAP_SIZE}\n" || script="${script}n\n${next}\n\n\n"
+            script="${script}n\n${next}\n\n${swap_arg}\n"
             script="${script}t\n${next}\n19\n"
         else
-            [ -n "$SWAP_SIZE" ] && script="${script}n\np\n${next}\n\n+${SWAP_SIZE}\n" || script="${script}n\np\n${next}\n\n\n"
+            script="${script}n\np\n${next}\n\n${swap_arg}\n"
             script="${script}t\n${next}\n82\n"
         fi
         next=$((next + 1))
@@ -346,27 +349,33 @@ do_manual() {
     [ "$EFI" = 1 ] && echo "  Partition 1: EFI System - 512M"
     echo "  Root: ext4 - ${ROOT_SIZE:-remaining space}"
     [ "$SWAP" = "y" ] && echo "  Swap: ${SWAP_SIZE:-remaining space}"
+    echo "  Mount: $MOUNT_POINT"
     echo ""
     confirm_partition_table
 
     step "Partitioning"
     echo -e "  ${YELLOW}Writing partition table...${NC}"
-    run_fdisk "$script"
+    run_fdisk "$script" || die "fdisk failed"
     echo -e "  ${GREEN}Partition table written${NC}"
 
-    # Set partition variables
-    ROOT_PART="${DISK}${root_part_num}"
+    # Set partition variables using the same numbering as the fdisk script
+    local p=1
+    EFI_PART=""
+    if [ "$EFI" = 1 ]; then
+        EFI_PART="$(disk_part "$DISK" "$p")"
+        p=$((p + 1))
+    fi
+    ROOT_PART="$(disk_part "$DISK" "$root_part_num")"
     SWAP_PART=""
-    [ "$SWAP" = "y" ] && SWAP_PART="${DISK}${root_part_num}"
-    [ "$EFI" = 1 ] && EFI_PART="${DISK}1"
+    if [ "$SWAP" = "y" ]; then
+        SWAP_PART="$(disk_part "$DISK" "$swap_part_num")"
+    fi
 
     echo -e "  ${YELLOW}Waiting for partitions...${NC}"
-    local all_parts="$ROOT_PART $SWAP_PART $EFI_PART"
-    for part in $all_parts; do
+    partprobe "$DISK" 2>/dev/null || true
+    for part in "$ROOT_PART" "$SWAP_PART" "$EFI_PART"; do
         [ -z "$part" ] && continue
-        wait_for_part "$part" || {
-            case "$DISK" in *nvme*|*mmcblk*) part="${DISK}p${part##*[!0-9]}"; wait_for_part "$part" || true ;; esac
-        }
+        wait_for_part "$part" || die "Partition $part not detected"
     done
     echo -e "  ${GREEN}Partitions ready${NC}"
 }
@@ -459,30 +468,38 @@ main() {
 
     # Filesystem selection (only show available)
     local fstype="ext4" i=2
-    local fs_menu="" fs_opts="ext4"
+    local fs_opts="ext4"
     echo ""
     echo "Filesystem types:"
     echo "  1) ext4  (default)"
-    command -v mkfs.btrfs >/dev/null 2>&1 && {
+    if command -v mkfs.btrfs >/dev/null 2>&1; then
         echo "  $i) btrfs"
-        fs_menu="${fs_menu} $i) btrfs"
-        fs_opts="${fs_opts} btrfs"
+        fs_opts="$fs_opts btrfs"
         i=$((i + 1))
-    }
-    command -v mkfs.xfs >/dev/null 2>&1 && {
+    fi
+    if command -v mkfs.xfs >/dev/null 2>&1; then
         echo "  $i) xfs"
-        fs_opts="${fs_opts} xfs"
+        fs_opts="$fs_opts xfs"
         i=$((i + 1))
-    }
+    fi
     echo "  $i) ext3"
-    fs_opts="${fs_opts} ext3"
+    fs_opts="$fs_opts ext3"
     local max=$i
     local fs_choice
     read -r -p "Select filesystem (1-${max}) [1]: " fs_choice
     case "$fs_choice" in
-        2) command -v mkfs.btrfs >/dev/null 2>&1 && fstype="btrfs" || fstype="ext3" ;;
-        3) command -v mkfs.xfs >/dev/null 2>&1 && fstype="xfs" || fstype="ext3" ;;
-        4) fstype="ext3" ;;
+        ''|1) fstype="ext4" ;;
+        *[!0-9]*) fstype="ext4" ;;
+        *)
+            local idx=1 fs
+            for fs in $fs_opts; do
+                if [ "$idx" -eq "$fs_choice" ]; then
+                    fstype="$fs"
+                    break
+                fi
+                idx=$((idx + 1))
+            done
+            ;;
     esac
 
     do_format "$fstype"
