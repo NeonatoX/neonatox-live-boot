@@ -191,15 +191,38 @@ run_hooks pre-binaries || exit 1
 # ----------------------------------------------------------
 # BINARIOS POR PERFIL
 # ----------------------------------------------------------
+# Extrae las rutas absolutas de las librerías compartidas que reporta ldd.
+# Ejemplos:
+#   libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x...)
+#   /lib64/ld-linux-x86-64.so.2 (0x...)
+#   linux-vdso.so.1 (0x...)              -> se ignora
+#   libfoo.so.1 => not found             -> se ignora
+ldd_paths() {
+  ldd "$1" 2>/dev/null | awk '
+    /=>/ {
+      if ($3 ~ /^\//) print $3
+      next
+    }
+    $1 ~ /^\// { print $1 }
+  '
+}
+
 copy() {
   local file
   if [ "$2" = "lib" ]; then
-    file=$(PATH=/usr/lib type -p "$1")
+    case "$1" in
+      /*) file="$1" ;;
+      *)  file=$(PATH=/usr/lib type -p "$1") ;;
+    esac
   else
     file=$(type -p "$1")
   fi
-  if [ -n "$file" ]; then
-    cp "$file" "$WDIR/usr/$2"
+  if [ -n "$file" ] && [ -f "$file" ]; then
+    cp "$file" "$WDIR/usr/$2" || {
+      echo "Error: fallo al copiar $file a /usr/$2"
+      rm -rf "$WDIR"
+      exit 1
+    }
   else
     echo "Error: no se encontró $1 para copiar a /usr/$2"
     rm -rf "$WDIR"
@@ -303,7 +326,7 @@ fi
 if [ -n "$BB_BIN" ] && [ "$PROFILE" = "disk" ]; then
   for f in udevadm mdadm mdmon udevd lvm dmsetup; do
     cmd=$(type -p "$f" 2>/dev/null) || continue
-    ldd "$cmd" | sed 's/\t//' | cut -d' ' -f1 >> "$unsorted"
+    ldd_paths "$cmd" >> "$unsorted"
     case "$cmd" in
       /usr/bin/*) copy "$cmd" bin ;;
       *)          copy "$cmd" sbin ;;
@@ -314,7 +337,7 @@ if [ -n "$BB_BIN" ] && [ "$PROFILE" = "disk" ]; then
     [ -d "$d" ] || continue
     find "$d" -maxdepth 2 -type f -perm -u+x -print0 2>/dev/null | \
       while IFS= read -r -d '' exe; do
-        ldd "$exe" 2>/dev/null | sed 's/\t//' | cut -d' ' -f1 >> "$unsorted"
+        ldd_paths "$exe" >> "$unsorted"
       done
   done
 fi
@@ -330,12 +353,15 @@ fi
 
 # Bibliotecas únicas de los binarios retenidos (perfil disk; udev/lvm/mdadm)
 # libsystemd-{shared,core} viajan con el árbol /usr/lib/systemd copiado completo (rpath $ORIGIN/../systemd)
-sort "$unsorted" | uniq | while read lib; do
+# Se itera sobre un fichero (no un pipeline) para que un fallo de copy() aborte el script.
+sort -u "$unsorted" > "${unsorted}.sorted"
+while IFS= read -r lib; do
   case "$lib" in
     ""|linux-vdso.so.1|linux-gate.so.1|libsystemd-shared*|libsystemd-core*) continue ;;
   esac
   copy "$lib" lib
-done
+done < "${unsorted}.sorted"
+rm -f "${unsorted}.sorted"
 
 # udev/systemd (solo perfil disk)
 if [ "$PROFILE" = "disk" ]; then
@@ -477,13 +503,15 @@ if [ "$PROFILE" = "embedded" ]; then
   if [ -z "$CUSTOM_STAGING" ]; then
     rm -rf "$WDIR"
   fi
-  rm -f "$unsorted"
+  rm -f "$unsorted" "${unsorted}.sorted"
   printf "listo.\n"
   exit 0
 fi
-( cd "$WDIR" && find . | cpio -o -H newc --quiet ) | compress > "${INITRAMFS_FILE}.tmp" -
 
+# pre-microcode debe poder modificar $WDIR antes de empaquetar el cpio
 run_hooks pre-microcode || exit 1
+
+( cd "$WDIR" && find . | cpio -o -H newc --quiet ) | compress > "${INITRAMFS_FILE}.tmp" -
 
 # Microcódigo
 if ls /usr/lib/firmware/intel-ucode/* >/dev/null 2>&1 || \
@@ -503,6 +531,6 @@ fi
 if [ -z "$CUSTOM_STAGING" ]; then
   rm -rf "$WDIR"
 fi
-rm -f "$unsorted"
+rm -f "$unsorted" "${unsorted}.sorted"
 
 printf "listo.\n"
