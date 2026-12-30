@@ -5,14 +5,17 @@
 ROOT_PASS_SOURCE="neonatox"
 
 show_ip() {
-    local FIRST_IP=""
+    local p iface IP FIRST_IP=""
     echo ""
     echo -e "${BLUE}═════════════════════════════════════════${NC}"
     echo -e "${GREEN}   ${PROFILE_TITLE:-NEONATOX}${NC}"
     echo -e "${BLUE}═════════════════════════════════════════${NC}"
     echo ""
     echo -e "${YELLOW}Network interfaces:${NC}"
-    for iface in $(ip -o link | awk -F': ' '{print $2}' | grep -v '^lo$'); do
+    for p in /sys/class/net/*; do
+        [ -e "$p" ] || continue
+        iface="${p##*/}"
+        [ "$iface" = "lo" ] && continue
         IP=$(ip -4 addr show "$iface" 2>/dev/null | grep 'inet ' | awk '{print $2}' | head -1)
         if [ -n "$IP" ]; then
             echo -e "  ${GREEN}$iface${NC}: $IP"
@@ -31,8 +34,12 @@ show_ip() {
 }
 
 dhcp_all() {
+    local p iface
     echo -e "${YELLOW}[INFO]${NC} Bringing up network (DHCP)..."
-    for iface in $(ip -o link | awk -F': ' '{print $2}' | grep -v lo); do
+    for p in /sys/class/net/*; do
+        [ -e "$p" ] || continue
+        iface="${p##*/}"
+        [ "$iface" = "lo" ] && continue
         # Skip WiFi (handled by wifi_config). Also skip interfaces
         # whose name starts with wl (predictable naming) or wlan
         case "$iface" in wl*|wlan*|Wi-Fi*) continue ;; esac
