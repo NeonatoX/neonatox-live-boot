@@ -2,6 +2,8 @@
 # profiles. Sourced by init-net.sh and init-embedded.sh.
 # The caller must set PROFILE_NAME and PROFILE_REQUIRES before sourcing.
 
+ROOT_PASS_SOURCE="neonatox"
+
 show_ip() {
     echo ""
     echo -e "${BLUE}═════════════════════════════════════════${NC}"
@@ -19,7 +21,7 @@ show_ip() {
     done
     echo ""
     echo -e "  ${YELLOW}SSH:${NC} ssh root@${IP%/*}"
-    echo -e "  ${YELLOW}Pass:${NC} neonatox"
+    echo -e "  ${YELLOW}Pass:${NC} ${ROOT_PASS_SOURCE:-neonatox}"
 }
 
 dhcp_all() {
@@ -66,6 +68,7 @@ setup_ssh() {
         echo "root:x:0:0:root:/root:/bin/sh" > /etc/passwd
     fi
     if [ -s /etc/shadow ] && grep -q '^root:' /etc/shadow; then
+        ROOT_PASS_SOURCE="from baked /etc/shadow"
         echo -e "${GREEN}[OK]${NC} root password: from baked /etc/shadow"
     else
         ROOT_HASH="$(printf '%s' 'neonatox' | cryptpw -m sha512)"
@@ -74,6 +77,7 @@ setup_ssh() {
         else
             echo "root:$ROOT_HASH:1:0:99999:7:::" > /etc/shadow
         fi
+        ROOT_PASS_SOURCE="neonatox"
         echo -e "${GREEN}[OK]${NC} root password: neonatox"
     fi
     chmod 0600 /etc/shadow 2>/dev/null || true

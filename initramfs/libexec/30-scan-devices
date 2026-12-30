@@ -2,7 +2,7 @@
 
 check_rootfs_hash || return 1
 
-[ "$initrd_debug" = "1" ] && debug_shell 1 "After modules load"
+[ "${initrd_debug:-0}" = "1" ] && debug_shell 1 "After modules load"
 
 detect_ventoy
 scan_devices || return 1

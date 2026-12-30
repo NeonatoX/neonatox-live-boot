@@ -1,15 +1,27 @@
 #!/bin/sh
 PATH=/sbin:/bin:/usr/bin:/usr/sbin
-[ "$debug" = "1" ] && set -x
-
-. /lib/init-common.sh
 
 mount -t proc proc /proc 2>/dev/null || true
 mount -t sysfs sysfs /sys 2>/dev/null || true
 
-show_banner
+# Parseo explícito de parámetros de debug desde /proc/cmdline.
+# debug=1 es un parámetro conocido del kernel (no llega como env al init).
+# initrd_debug=1|2|3 se normaliza aquí para que las fases no dependan del env.
+CMDLINE="$(cat /proc/cmdline 2>/dev/null)"
+initrd_debug="${initrd_debug:-0}"
+DEBUG=0
+for arg in $CMDLINE; do
+    case "$arg" in
+        debug=1) DEBUG=1 ;;
+        initrd_debug=*) initrd_debug="${arg#initrd_debug=}" ;;
+    esac
+done
+export initrd_debug
+[ "$DEBUG" = 1 ] && set -x
 
-CMDLINE="$(cat /proc/cmdline)"
+. /lib/init-common.sh
+
+show_banner
 
 # Precedencia de MODE (contrato §5.2.6/P0b):
 #   1. netinstall=1 (cmdline explícito) — pisa cualquier marcador
