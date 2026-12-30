@@ -6,17 +6,6 @@ set -e
 # BIOS + UEFI + GRUB
 # ==========================================================
 
-# Check if running as root
-if [[ "$(id -u)" -ne 0 ]]; then
-    # El modo embedded vierta un árbol en output/ sin snapshot de "/",
-    # sin grub/xorriso ni mksquashfs: no requiere root.
-    if [[ "$*" != *"--make-embedded"* ]]; then
-        echo "Error: This script must be run as root" >&2
-        exit 1
-    fi
-    echo "[INFO] Modo embedded: no requiere root"
-fi
-
 PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 NLB_VERSION="v0.10"
 
@@ -92,10 +81,7 @@ check_tmp_space() {
     fi  
 }
 
-check_tmp_space
-ISO_DIR="$WORKDIR/iso"
 OUTDIR="$SCRIPT_DIR/output"
-INITRAMFS_STAGING="$WORKDIR/initramfs"
 
 # ---------------------------------------------
 # Artifact permissions
@@ -210,12 +196,6 @@ make_iso() {
       "$ISO_DIR"
 }
 
-BOOT_DIR="$ISO_DIR/boot"
-GRUB_DIR="$BOOT_DIR/grub"
-EFI_DIR="$ISO_DIR/EFI/BOOT"
-
-SQUASHFS="$ISO_DIR/rootfs.squashfs"
-INITRAMFS_IMG="$BOOT_DIR/initramfs.img"
 BG_IMG="$SCRIPT_DIR/iso/background.png"
 
 # Colors
@@ -245,6 +225,7 @@ MAKE_ISO_ONLY=false
 DO_CLEAN=false
 DO_CLEAN_ALL=false
 COMPRESSION="zstd"
+DECOMPRESS_MODULES=true
 TOOLS_MODE="auto"
 
 show_help() {
@@ -254,14 +235,15 @@ Uso: sudo ./build.sh [OPCIONES]
 Opciones:
   --make-netinstall        Generar ISO netinstall (sin squashfs, con herramientas de red)
   --make-embedded          Generar sysroot embebido (output/neonatox-sysroot-<arch>) en vez de ISO
-  --target ARCH            (embedded) arquitectura del sysroot: ARMHF o vacío = host
+  --target ARCH            (embedded) arquitectura del sysroot: ARMHF (omitir = host)
   --system-musl            (netinstall) nhopkg con soporte musl (repo-arch=x86_64-musl)
   --without-make-iso       Preparar artefactos sin empaquetar la ISO
   --make-iso               Solo empaquetar ISO desde artefactos existentes
   --clean                  Limpiar directorio de trabajo
-  --clean-all              Limpiar workdir, fuentes de tools e ISOs generadas
+  --clean-all              Limpiar workdir, fuentes de tools (tools/src) e ISOs generadas
   --compress FORMAT        Compresión initramfs: zstd (default, rápido) o xz (lento, menor tamaño)
-  --decompress-kernel-modules  Descomprimir .ko.zst (para busybox modprobe que no soporta módulos comprimidos)
+  --decompress-kernel-modules     Descomprimir módulos .ko.zst/.ko.gz/.ko.xz (default)
+  --no-decompress-kernel-modules  Mantener módulos comprimidos (requiere soporte del kernel)
   --fetch-tools            Solo descargar tools precompiladas (nunca compilar)
   --compile-tools          Solo compilar tools (nunca descargar)
   --version                Muestra la version
@@ -275,18 +257,35 @@ show_ver(){
 echo "Neonatox Live Boot - ${NLB_VERSION} Carlos Sanchez - 2007-2026"
 }
 
+require_value() {
+    local opt="$1" val="${2:-}"
+    if [[ -z "$val" || "$val" == -* ]]; then
+        echo -e "${RED}[ERROR]${NC} $opt requiere un valor" >&2
+        exit 1
+    fi
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --make-netinstall) NETINSTALL_MODE=true ;;
         --make-embedded) EMBEDDED_MODE=true ;;
-        --target) EMBED_TARGET="$2"; shift ;;
+        --target)
+            require_value "$1" "${2:-}"
+            EMBED_TARGET="$2"
+            shift
+            ;;
         --system-musl) SYSTEM_MUSL=true ;;
         --without-make-iso) WITHOUT_MAKE_ISO=true ;;
         --make-iso) MAKE_ISO_ONLY=true ;;
         --clean) DO_CLEAN=true ;;
         --clean-all) DO_CLEAN_ALL=true ;;
-        --compress) COMPRESSION="$2"; shift ;;
+        --compress)
+            require_value "$1" "${2:-}"
+            COMPRESSION="$2"
+            shift
+            ;;
         --decompress-kernel-modules) DECOMPRESS_MODULES=true ;;
+        --no-decompress-kernel-modules) DECOMPRESS_MODULES=false ;;
         --fetch-tools) FETCH_TOOLS=true ;;
         --compile-tools) COMPILE_TOOLS=true ;;
         --version|-v) show_ver; exit 0 ;;
@@ -295,6 +294,15 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+
+# Root requerido para todo menos embedded (que no toca squashfs/grub/xorriso)
+if [ "$(id -u)" -ne 0 ]; then
+    if [ "$EMBEDDED_MODE" != true ]; then
+        echo "Error: This script must be run as root" >&2
+        exit 1
+    fi
+    echo "[INFO] Modo embedded: no requiere root"
+fi
 
 # Validaciones entre flags
 if [ "$MAKE_ISO_ONLY" = true ] && [ "$WITHOUT_MAKE_ISO" = true ]; then
@@ -315,10 +323,10 @@ fi
 # --clean y --clean-all tienen prioridad y salen
 if [ "$DO_CLEAN" = true ] || [ "$DO_CLEAN_ALL" = true ]; then
     echo -e "${YELLOW}[CLEAN]${NC} Limpiando workdir..."
-    rm -rf "$WORKDIR"
+    rm -rf /tmp/neonatox-live /var/tmp/neonatox-live
     if [ "$DO_CLEAN_ALL" = true ]; then
-        echo -e "${YELLOW}[CLEAN]${NC} Limpiando fuentes de tools..."
-        rm -rf "$SCRIPT_DIR"/tools/*/ "$SCRIPT_DIR"/tools/*.tar.* 2>/dev/null || true
+        echo -e "${YELLOW}[CLEAN]${NC} Limpiando fuentes de tools (tools/src)..."
+        rm -rf "$SCRIPT_DIR/tools/src"/* 2>/dev/null || true
         echo -e "${YELLOW}[CLEAN]${NC} Limpiando ISOs generadas..."
         rm -f "$OUTDIR"/*.iso 2>/dev/null || true
     fi
@@ -355,6 +363,15 @@ case "$COMPRESSION" in
     gz) ;;
     *) echo -e "${RED}[ERROR]${NC} Compresión no soportada: $COMPRESSION (zstd, xz, gz)" >&2; exit 1 ;;
 esac
+
+check_tmp_space
+ISO_DIR="$WORKDIR/iso"
+INITRAMFS_STAGING="$WORKDIR/initramfs"
+BOOT_DIR="$ISO_DIR/boot"
+GRUB_DIR="$BOOT_DIR/grub"
+EFI_DIR="$ISO_DIR/EFI/BOOT"
+SQUASHFS="$ISO_DIR/rootfs.squashfs"
+INITRAMFS_IMG="$BOOT_DIR/initramfs.img"
 
 # ----------------------------------------------------------
 # MODO EMBEDDED: perfil mkinitramfs → output/neonatox-sysroot-<arch>
@@ -905,7 +922,11 @@ MKINITRAMFS_ARGS=(
     --hooks-dir "$SCRIPT_DIR/initramfs/hooks"
 )
 [ "$COMPRESSION" = xz ] && MKINITRAMFS_ARGS+=(--xz-extreme)
-[ "$DECOMPRESS_MODULES" = true ] && MKINITRAMFS_ARGS+=(--decompress-kernel-modules)
+if [ "$DECOMPRESS_MODULES" = true ]; then
+    MKINITRAMFS_ARGS+=(--decompress-kernel-modules)
+else
+    MKINITRAMFS_ARGS+=(--no-decompress-kernel-modules)
+fi
 
 "$MKINITRAMFS" "${MKINITRAMFS_ARGS[@]}"
 

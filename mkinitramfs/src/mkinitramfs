@@ -10,15 +10,17 @@ Opciones:
   -p, --profile PROFILE Perfil: disk, live, netinstall, embedded (por defecto: disk)
   -o, --output FILE     Ruta de salida (por defecto: /boot/initrd-*); con --profile embedded
                         es el DIRECTORIO destino del sysroot
-  --tools-dir DIR       Directorio con binarios estáticos (busybox; obligatorio live/netinstall/embedded, opcional disk)
+  --tools-dir DIR       Directorio con binarios estáticos (busybox obligatorio en todos los perfiles)
   --staging DIR         Directorio de trabajo temporal
   --neonatox-dir DIR    Ruta a neonatox-live-boot (init + lib/ + libexec/; requerido disk/live/netinstall/embedded)
   --hooks-dir DIR       Directorio adicional de hooks (proyecto)
-   --xz-extreme          Usar compresión xz --extreme
-   --decompress-kernel-modules  Descomprimir .ko.zst/.ko.gz/.ko.xz (default: skip — kernel las carga directamente)
+  --xz-extreme          Usar compresión xz --extreme
+  --decompress-kernel-modules     Descomprimir .ko.zst/.ko.gz/.ko.xz (default: sí, busybox modprobe
+                                  no soporta .ko.zst)
+  --no-decompress-kernel-modules  Mantener módulos comprimidos (requiere soporte del kernel)
   -h, --help            Muestra esta ayuda
 EOF
-  exit 0
+  exit "${1:-0}"
 }
 
 KERNEL_VERSION=$(uname -r)
@@ -39,36 +41,45 @@ if [ -f /etc/mkinitramfs.conf ]; then
   . /etc/mkinitramfs.conf
 fi
 
+need_arg() {
+  local opt="$1" count="$2" val="${3:-}"
+  if (( count < 2 )) || [[ -z "$val" || "$val" == -* ]]; then
+    echo "Error: $opt requiere un valor" >&2
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case $1 in
     -k|--kernel)
-      KERNEL_VERSION="$2"; shift 2 ;;
+      need_arg "$1" "$#" "${2:-}"; KERNEL_VERSION="$2"; shift 2 ;;
     -r|--release)
-      RELEASE="$2"; shift 2 ;;
+      need_arg "$1" "$#" "${2:-}"; RELEASE="$2"; shift 2 ;;
     -c|--compress)
-      COMPRESS="$2"; shift 2 ;;
+      need_arg "$1" "$#" "${2:-}"; COMPRESS="$2"; shift 2 ;;
     -p|--profile)
-      PROFILE="$2"; shift 2 ;;
+      need_arg "$1" "$#" "${2:-}"; PROFILE="$2"; shift 2 ;;
     -o|--output)
-      CUSTOM_OUTPUT="$2"; shift 2 ;;
+      need_arg "$1" "$#" "${2:-}"; CUSTOM_OUTPUT="$2"; shift 2 ;;
     --tools-dir)
-      TOOLS_DIR="$2"; shift 2 ;;
+      need_arg "$1" "$#" "${2:-}"; TOOLS_DIR="$2"; shift 2 ;;
     --staging)
-      CUSTOM_STAGING="$2"; shift 2 ;;
+      need_arg "$1" "$#" "${2:-}"; CUSTOM_STAGING="$2"; shift 2 ;;
     --neonatox-dir)
-      NEONATOX_DIR="$2"; shift 2 ;;
+      need_arg "$1" "$#" "${2:-}"; NEONATOX_DIR="$2"; shift 2 ;;
     --hooks-dir)
-      CUSTOM_HOOKDIR="$2"; shift 2 ;;
+      need_arg "$1" "$#" "${2:-}"; CUSTOM_HOOKDIR="$2"; shift 2 ;;
     --xz-extreme)
       XZ_EXTREME=true; shift ;;
     --decompress-kernel-modules)
       DECOMPRESS_MODULES=true; shift ;;
+    --no-decompress-kernel-modules)
+      DECOMPRESS_MODULES=false; shift ;;
     -h|--help)
       usage ;;
     *)
-      echo "Opción desconocida: $1"
-      usage
-      exit 1 ;;
+      echo "Opción desconocida: $1" >&2
+      usage 1 ;;
   esac
 done
 
@@ -176,7 +187,7 @@ cp -r "$NEONATOX_DIR/lib" "$WDIR/usr/"
 cp -r "$NEONATOX_DIR/libexec" "$WDIR/"
 chmod 0755 "$WDIR/libexec"/* 2>/dev/null || true
 
-run_hooks pre-binaries
+run_hooks pre-binaries || exit 1
 
 # ----------------------------------------------------------
 # BINARIOS POR PERFIL
@@ -339,7 +350,7 @@ fi
 # MÓDULOS DEL KERNEL POR PERFIL
 # (embedded: sysroot SIN kernel — no se copian módulos)
 # ----------------------------------------------------------
-run_hooks post-binaries
+run_hooks post-binaries || exit 1
 
 if [ -n "$KERNEL_VERSION" ] && [ "$PROFILE" != "embedded" ]; then
   case "$PROFILE" in
@@ -436,7 +447,7 @@ if [ -n "$KERNEL_VERSION" ] && [ "$PROFILE" != "embedded" ]; then
   # No es necesario generarlo en build-time
 fi
 
-run_hooks pre-pack
+run_hooks pre-pack || exit 1
 
 # ----------------------------------------------------------
 # EMPAQUETADO
@@ -444,7 +455,12 @@ run_hooks pre-pack
 compress() {
   case "$COMPRESS" in
     gz)  gzip -n -f ;;
-    xz)  xz -9 -c --check=crc32 ${XZ_EXTREME:+--extreme} ;;
+    xz)
+    if [ "$XZ_EXTREME" = true ]; then
+      xz -9 -c --check=crc32 --extreme
+    else
+      xz -9 -c --check=crc32
+    fi ;;
     zstd) zstd -T0 -19 -c ;;
   esac
 }
@@ -464,7 +480,7 @@ if [ "$PROFILE" = "embedded" ]; then
 fi
 ( cd "$WDIR" && find . | cpio -o -H newc --quiet ) | compress > "${INITRAMFS_FILE}.tmp" -
 
-run_hooks pre-microcode
+run_hooks pre-microcode || exit 1
 
 # Microcódigo
 if ls /usr/lib/firmware/intel-ucode/* >/dev/null 2>&1 || \

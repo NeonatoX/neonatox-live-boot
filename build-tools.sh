@@ -192,6 +192,20 @@ clean_tools() {
 [ $# -eq 0 ] && { show_help; exit 1; }
 
 CROSS_ARCH=""
+ACTION=""
+ACTION_ARG=""
+FETCH_ARCH=""
+BUILD_TOOLS=""
+
+set_action() {
+    local action="$1" arg="${2:-}"
+    if [ -n "$ACTION" ]; then
+        echo -e "${RED}[ERROR]${NC} Acciones conflictivas: --$ACTION y --$action" >&2
+        exit 1
+    fi
+    ACTION="$action"
+    ACTION_ARG="$arg"
+}
 
 while [ $# -gt 0 ]; do
     arg="$1"
@@ -208,21 +222,17 @@ while [ $# -gt 0 ]; do
         ;;
         --cross-dir)
             [ $# -eq 0 ] && { echo -e "${RED}[ERROR]${NC} --cross-dir requires a path"; exit 1; }
+            case "$1" in
+                --*) echo -e "${RED}[ERROR]${NC} --cross-dir requires a path"; exit 1 ;;
+            esac
             CROSS_DIR="$1"
             shift
         ;;
         --all)
-            for t in $AVAILABLE_TOOLS; do
-                build_tool "$t"
-            done
-            exit 0
+            set_action all
         ;;
         --list)
-            echo "Available tools:"
-            for t in $AVAILABLE_TOOLS; do
-                echo "  --$t"
-            done
-            exit 0
+            set_action list
         ;;
         --version|-v)
             show_ver
@@ -233,73 +243,42 @@ while [ $# -gt 0 ]; do
             exit 0
         ;;
         --clean)
-            clean_tools
-            exit 0
+            set_action clean
         ;;
         --package-all)
-            cross_setup
-            for t in $AVAILABLE_TOOLS; do
-                if package_tool "$t"; then
-                    manifest_add "$t"
-                fi
-            done
-            exit 0
+            set_action package-all
         ;;
         --package)
             [ $# -eq 0 ] && { echo -e "${RED}[ERROR]${NC} --package requires a tool name"; exit 1; }
-            cross_setup
-            TOOL="$1"
+            case "$1" in
+                --*) echo -e "${RED}[ERROR]${NC} --package requires a tool name"; exit 1 ;;
+            esac
+            set_action package "$1"
             shift
-            if package_tool "$TOOL"; then
-                manifest_add "$TOOL"
-            else
-                exit 1
-            fi
-            exit 0
         ;;
         --fetch-all)
-            cross_setup
-            FETCH_ARCH=""
-            case "$1" in
+            set_action fetch-all
+            case "${1:-}" in
                 armhf|arm|aarch64) FETCH_ARCH="$1"; shift ;;
             esac
-            if [ -n "$FETCH_ARCH" ]; then
-                OUT_DIR="$TOOLS_DIR/output/$FETCH_ARCH"
-                export OUT_DIR
-                echo -e "${YELLOW}[INFO]${NC} Fetching all tools for $FETCH_ARCH -> $OUT_DIR"
-            fi
-            for t in $AVAILABLE_TOOLS; do
-                fetch_tool "$t" "$FETCH_ARCH" || true
-            done
-            exit 0
         ;;
         --fetch)
             [ $# -eq 0 ] && { echo -e "${RED}[ERROR]${NC} --fetch requires a tool name"; exit 1; }
-            TOOL="$1"
-            shift
-            FETCH_ARCH=""
-            case "$TOOL" in
-                *:*)
-                    FETCH_ARCH="${TOOL%%:*}"
-                    TOOL="${TOOL#*:}"
-                    case "$FETCH_ARCH" in
-                        armhf|arm|aarch64) ;;
-                        *) echo -e "${RED}[ERROR]${NC} Unsupported arch: $FETCH_ARCH"; exit 1 ;;
-                    esac
-                ;;
+            case "$1" in
+                --*) echo -e "${RED}[ERROR]${NC} --fetch requires a tool name"; exit 1 ;;
             esac
-            cross_setup
-            if [ -n "$FETCH_ARCH" ]; then
-                OUT_DIR="$TOOLS_DIR/output/$FETCH_ARCH"
-                export OUT_DIR
-                echo -e "${YELLOW}[INFO]${NC} Fetching $TOOL for $FETCH_ARCH -> $OUT_DIR"
-            fi
-            fetch_tool "$TOOL" "$FETCH_ARCH" || exit 1
-            exit 0
+            set_action fetch "$1"
+            shift
         ;;
         --*)
             TOOL="${arg#--}"
-            build_tool "$TOOL"
+            [ -n "$TOOL" ] || { echo -e "${RED}[ERROR]${NC} Unknown option: $arg"; exit 1; }
+            if [ -n "$ACTION" ] && [ "$ACTION" != "build" ]; then
+                echo -e "${RED}[ERROR]${NC} Acciones conflictivas: --$ACTION y --$TOOL" >&2
+                exit 1
+            fi
+            ACTION="build"
+            BUILD_TOOLS="$BUILD_TOOLS $TOOL"
         ;;
         *)
             echo -e "${RED}[ERROR]${NC} Unknown option: $arg"
@@ -307,3 +286,76 @@ while [ $# -gt 0 ]; do
         ;;
     esac
 done
+
+[ -n "$ACTION" ] || { show_help; exit 1; }
+
+case "$ACTION" in
+    build)
+        for t in $BUILD_TOOLS; do
+            build_tool "$t"
+        done
+    ;;
+    all)
+        for t in $AVAILABLE_TOOLS; do
+            build_tool "$t"
+        done
+    ;;
+    list)
+        echo "Available tools:"
+        for t in $AVAILABLE_TOOLS; do
+            echo "  --$t"
+        done
+    ;;
+    clean)
+        clean_tools
+    ;;
+    package-all)
+        cross_setup
+        for t in $AVAILABLE_TOOLS; do
+            if package_tool "$t"; then
+                manifest_add "$t"
+            fi
+        done
+    ;;
+    package)
+        cross_setup
+        if package_tool "$ACTION_ARG"; then
+            manifest_add "$ACTION_ARG"
+        else
+            exit 1
+        fi
+    ;;
+    fetch-all)
+        cross_setup
+        if [ -n "$FETCH_ARCH" ]; then
+            OUT_DIR="$TOOLS_DIR/output/$FETCH_ARCH"
+            export OUT_DIR
+            echo -e "${YELLOW}[INFO]${NC} Fetching all tools for $FETCH_ARCH -> $OUT_DIR"
+        fi
+        for t in $AVAILABLE_TOOLS; do
+            fetch_tool "$t" "$FETCH_ARCH" || true
+        done
+    ;;
+    fetch)
+        TOOL="$ACTION_ARG"
+        FETCH_ARCH=""
+        case "$TOOL" in
+            *:*)
+                FETCH_ARCH="${TOOL%%:*}"
+                TOOL="${TOOL#*:}"
+                case "$FETCH_ARCH" in
+                    armhf|arm|aarch64) ;;
+                    *) echo -e "${RED}[ERROR]${NC} Unsupported arch: $FETCH_ARCH"; exit 1 ;;
+                esac
+            ;;
+        esac
+        [ -n "$TOOL" ] || { echo -e "${RED}[ERROR]${NC} --fetch requires a tool name"; exit 1; }
+        cross_setup
+        if [ -n "$FETCH_ARCH" ]; then
+            OUT_DIR="$TOOLS_DIR/output/$FETCH_ARCH"
+            export OUT_DIR
+            echo -e "${YELLOW}[INFO]${NC} Fetching $TOOL for $FETCH_ARCH -> $OUT_DIR"
+        fi
+        fetch_tool "$TOOL" "$FETCH_ARCH" || exit 1
+    ;;
+esac
