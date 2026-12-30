@@ -65,15 +65,19 @@ setup_overlay() {
                 fi
                 [ -e /sys/block/zram0/comp_algorithm ] && \
                     grep -q "\[lz4\]" /sys/block/zram0/comp_algorithm && echo lz4 > /sys/block/zram0/comp_algorithm
-                if echo "$((ZRAM_KB * 1024))" > /sys/block/zram0/disksize && \
-                    command -v mkfs.ext4 >/dev/null && mkfs.ext4 -q /dev/zram0 && \
-                    FSTYPE="ext4" || \
-                    (command -v mkfs.ext2 >/dev/null && mkfs.ext2 -q /dev/zram0 && FSTYPE="ext2") && \
-                    mkdir -p /mnt/zram-overlay && \
-                    mount /dev/zram0 /mnt/zram-overlay; then
-                    mkdir -p /mnt/zram-overlay/upper /mnt/zram-overlay/work
-                    OVERLAY_TYPE="zram"
-                    echo -e "${GREEN}[OK]${NC} Zram overlay ready with ${FSTYPE}"
+                FSTYPE=""
+                if echo "$((ZRAM_KB * 1024))" > /sys/block/zram0/disksize; then
+                    if command -v mkfs.ext4 >/dev/null && mkfs.ext4 -q /dev/zram0; then
+                        FSTYPE="ext4"
+                    elif command -v mkfs.ext2 >/dev/null && mkfs.ext2 -q /dev/zram0; then
+                        FSTYPE="ext2"
+                    fi
+                    if [ -n "$FSTYPE" ] && mkdir -p /mnt/zram-overlay && \
+                        mount /dev/zram0 /mnt/zram-overlay; then
+                        mkdir -p /mnt/zram-overlay/upper /mnt/zram-overlay/work
+                        OVERLAY_TYPE="zram"
+                        echo -e "${GREEN}[OK]${NC} Zram overlay ready with ${FSTYPE}"
+                    fi
                 fi
             fi
         fi
@@ -123,7 +127,7 @@ scan_devices() {
             fi
             if [ -f "$ISO_MNT/rootfs.squashfs" ]; then
                 if verify_rootfs "$ISO_MNT" "ISO"; then
-                    FOUND_DEV="$DEV"; break 2
+                    FOUND_DEV="$DEV"; break 3
                 fi
                 umount "$ISO_MNT" 2>/dev/null; continue
             fi
@@ -132,11 +136,13 @@ scan_devices() {
                 echo -e "${YELLOW}[INFO]${NC} ISO partition detected on $DEV"
                 for ISO in "$ISO_MNT"/*.iso; do
                     echo -e "  ${YELLOW}[TESTING]${NC} ISO $(basename "$ISO")"
-                    LOOP="$(losetup -f "$ISO" && losetup -a | grep "$ISO" | sed 's/:.*//')" || continue
+                    LOOP="$(losetup -f 2>/dev/null)" || continue
+                    [ -n "$LOOP" ] || continue
+                    losetup "$LOOP" "$ISO" 2>/dev/null || continue
                     mount -o ro "$LOOP" "$ISO_TEST" 2>/dev/null || { losetup -d "$LOOP"; continue; }
                     if [ -f "$ISO_TEST/rootfs.squashfs" ]; then
                         if verify_rootfs "$ISO_TEST" "Ventoy"; then
-                            FOUND_DEV="ventoy_iso"; ISO_MNT="$ISO_TEST"; break 3
+                            FOUND_DEV="ventoy_iso"; ISO_MNT="$ISO_TEST"; break 4
                         fi
                         umount "$ISO_TEST" 2>/dev/null; losetup -d "$LOOP" 2>/dev/null; continue
                     fi
