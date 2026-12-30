@@ -72,6 +72,27 @@ dhcp_run() {
     esac
 }
 
+obtain_ip() {
+    local iface="$1"
+    sleep 2
+    dhcp_run "$iface"
+    if ! iface_has_ip "$iface"; then
+        sleep 3
+        dhcp_run "$iface"
+    fi
+    iface_has_ip "$iface"
+}
+
+write_wpa_conf() {
+    local ssid="$1" psk="$2"
+    wpa_passphrase "$ssid" "$psk" > "$WPA_CONF" 2>/dev/null || return 1
+    [ -s "$WPA_CONF" ] || return 1
+    {
+        printf 'ctrl_interface=%s\n' "$WPA_CTRL"
+        printf 'update_config=1\n'
+    } >> "$WPA_CONF"
+}
+
 find_ifaces() {
     local found=0
     for iface in /sys/class/net/*; do
@@ -149,7 +170,9 @@ cmd_scan() {
 cmd_connect() {
     local iface="${3:-}"
     local ssid="$1" psk="$2"
-    [ -z "$ssid" ] && die "Usage: wifi-wizard --connect SSID PSK [IFACE]"
+    if [ -z "$ssid" ] || [ -z "$psk" ]; then
+        die "Usage: wifi-wizard --connect SSID PSK [IFACE]"
+    fi
 
     check_deps
     [ "$DHCP_CLIENT" = "udhcpc" ] && ensure_udhcpc_script
@@ -162,24 +185,10 @@ cmd_connect() {
 
     wpa_stop "$iface"
     echo -e "${YELLOW}Connecting to $ssid...${NC}"
-    wpa_passphrase "$ssid" "$psk" > "$WPA_CONF" 2>/dev/null
-    cat >> "$WPA_CONF" <<-EOF
-		ctrl_interface=$WPA_CTRL
-		update_config=1
-	EOF
+    write_wpa_conf "$ssid" "$psk" || die "Failed to generate WPA config for $ssid"
     wpa_supplicant -B -i "$iface" -c "$WPA_CONF" >/dev/null 2>&1 || die "wpa_supplicant failed"
 
-    local waited=0
-    while [ "$waited" -lt 20 ]; do
-        if iface_has_ip "$iface"; then
-            ok "Connected: $ssid ($(ip -4 addr show "$iface" | grep 'inet ' | awk '{print $2}'))"
-            return 0
-        fi
-        sleep 1; waited=$((waited + 1))
-    done
-    warn "Associated but no IP — running DHCP..."
-    dhcp_run "$iface"
-    if iface_has_ip "$iface"; then
+    if obtain_ip "$iface"; then
         ok "Connected: $ssid ($(ip -4 addr show "$iface" | grep 'inet ' | awk '{print $2}'))"
         return 0
     fi
@@ -229,28 +238,32 @@ cmd_interactive() {
 
     # --- Scan ---
     echo -e "  ${YELLOW}Scanning (7s)${NC}"
-    # Collect unique SSIDs (one per line, skip duplicates)
-    local ssids
-    ssids=$(wpa_scan "$iface" | while IFS=$'\t' read -r bssid freq sig flags ssid; do
+    # Collect unique SSIDs (one per line, skip duplicates). Keep them in a
+    # temp file so SSIDs containing spaces are never word-split.
+    local list="/tmp/wifi-wizard-ssids.$$"
+    wpa_scan "$iface" | while IFS=$'\t' read -r bssid freq sig flags ssid; do
         [ -z "$ssid" ] && continue
-        echo "$ssid"
-    done | sort -u)
+        printf '%s\n' "$ssid"
+    done | sort -u > "$list"
     local ssid_count=0
-    [ -n "$ssids" ] && for _ in $ssids; do ssid_count=$((ssid_count + 1)); done
+    while IFS= read -r s; do
+        [ -n "$s" ] && ssid_count=$((ssid_count + 1))
+    done < "$list"
 
-    [ "$ssid_count" -eq 0 ] && { wpa_stop "$iface"; die "No networks found (try again later)"; }
+    [ "$ssid_count" -eq 0 ] && { rm -f "$list"; wpa_stop "$iface"; die "No networks found (try again later)"; }
 
     echo ""
     info "Available networks:"
     local i=1
-    for s in $ssids; do
+    while IFS= read -r s; do
+        [ -z "$s" ] && continue
         echo "  $i) $s"
         i=$((i + 1))
-    done
+    done < "$list"
 
     local chosen
     while :; do
-        read -r -p "Select network (1-$ssid_count): " chosen || { wpa_stop "$iface"; exit 1; }
+        read -r -p "Select network (1-$ssid_count): " chosen || { rm -f "$list"; wpa_stop "$iface"; exit 1; }
         case "$chosen" in
             ''|*[!0-9]*) continue ;;
         esac
@@ -258,42 +271,32 @@ cmd_interactive() {
     done
 
     local target_ssid="" j=1
-    for s in $ssids; do
-        [ "$j" -eq "$chosen" ] && { target_ssid="$s"; break; }
+    while IFS= read -r s; do
+        [ -z "$s" ] && continue
+        if [ "$j" -eq "$chosen" ]; then
+            target_ssid="$s"
+            break
+        fi
         j=$((j + 1))
-    done
+    done < "$list"
+    rm -f "$list"
 
     # --- Password ---
     echo ""
-    read -r -p "Password for \"$target_ssid\": " psk
+    read -r -s -p "Password for \"$target_ssid\": " psk
+    echo ""
     [ -z "$psk" ] && { wpa_stop "$iface"; die "Password required"; }
 
     # --- Connect ---
     wpa_stop "$iface"
     echo -e "${YELLOW}Connecting...${NC}"
-    wpa_passphrase "$target_ssid" "$psk" > "$WPA_CONF" 2>/dev/null
-    cat >> "$WPA_CONF" <<-EOF
-		ctrl_interface=$WPA_CTRL
-		update_config=1
-	EOF
+    write_wpa_conf "$target_ssid" "$psk" || die "Failed to generate WPA config for $target_ssid"
     wpa_supplicant -B -i "$iface" -c "$WPA_CONF" >/dev/null 2>&1 || die "wpa_supplicant failed"
 
-    local waited=0
-    while [ "$waited" -lt 15 ]; do
-        iface_has_ip "$iface" && break
-        sleep 1; waited=$((waited + 1))
-    done
-
-    if iface_has_ip "$iface"; then
+    if obtain_ip "$iface"; then
         ok "Connected: $target_ssid ($(ip -4 addr show "$iface" | grep 'inet ' | awk '{print $2}'))"
     else
-        info "Running DHCP..."
-        dhcp_run "$iface"
-        if iface_has_ip "$iface"; then
-            ok "Connected: $target_ssid ($(ip -4 addr show "$iface" | grep 'inet ' | awk '{print $2}'))"
-        else
-            warn "Associated but no IP. Check password or try manual: ${DHCP_CLIENT} -i $iface"
-        fi
+        warn "Associated but no IP. Check password or try manual: ${DHCP_CLIENT} -i $iface"
     fi
 }
 
