@@ -5,22 +5,28 @@
 ROOT_PASS_SOURCE="neonatox"
 
 show_ip() {
+    local FIRST_IP=""
     echo ""
     echo -e "${BLUE}═════════════════════════════════════════${NC}"
     echo -e "${GREEN}   ${PROFILE_TITLE:-NEONATOX}${NC}"
     echo -e "${BLUE}═════════════════════════════════════════${NC}"
     echo ""
     echo -e "${YELLOW}Network interfaces:${NC}"
-    for iface in $(ip link | grep -o '^[0-9]*: [^:]*' | cut -d' ' -f2 | grep -v lo); do
-        IP=$(ip -4 addr show "$iface" 2>/dev/null | grep 'inet ' | awk '{print $2}')
+    for iface in $(ip -o link | awk -F': ' '{print $2}' | grep -v '^lo$'); do
+        IP=$(ip -4 addr show "$iface" 2>/dev/null | grep 'inet ' | awk '{print $2}' | head -1)
         if [ -n "$IP" ]; then
             echo -e "  ${GREEN}$iface${NC}: $IP"
+            [ -z "$FIRST_IP" ] && FIRST_IP="${IP%/*}"
         else
             echo -e "  ${YELLOW}$iface${NC}: no DHCP"
         fi
     done
     echo ""
-    echo -e "  ${YELLOW}SSH:${NC} ssh root@${IP%/*}"
+    if [ -n "$FIRST_IP" ]; then
+        echo -e "  ${YELLOW}SSH:${NC} ssh root@${FIRST_IP}"
+    else
+        echo -e "  ${YELLOW}SSH:${NC} ssh root@<guest-ip> (no DHCP lease detected)"
+    fi
     echo -e "  ${YELLOW}Pass:${NC} ${ROOT_PASS_SOURCE:-neonatox}"
 }
 
@@ -66,6 +72,11 @@ setup_ssh() {
         grep -q '^root:' /etc/passwd || echo "root:x:0:0:root:/root:/bin/sh" >> /etc/passwd
     else
         echo "root:x:0:0:root:/root:/bin/sh" > /etc/passwd
+    fi
+    if [ -s /etc/group ]; then
+        grep -q '^root:' /etc/group || echo "root:x:0:" >> /etc/group
+    else
+        echo "root:x:0:" > /etc/group
     fi
     if [ -s /etc/shadow ] && grep -q '^root:' /etc/shadow; then
         ROOT_PASS_SOURCE="from baked /etc/shadow"
