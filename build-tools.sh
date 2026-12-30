@@ -53,10 +53,10 @@ Options:
   --toolname        Build specific tool
   --package-all     Package built binaries into versioned zips (tools/dist/) + update manifest
   --package TOOL    Package a single tool
-  --fetch-all       Download all prebuilt tools from GitHub releases
-  --fetch TOOL      Download a prebuilt tool from GitHub releases
-  --target ARCH     Cross-compile for target arch (ARMHF) using an external toolchain
-  --cross-dir PATH  Toolchain root dir (override of tools/.env CROSS_COMPILER)
+  --fetch-all [ARCH] Download all prebuilt tools from GitHub releases (ARCH: ARMHF)
+  --fetch TOOL      Download a prebuilt tool from GitHub releases (also armhf:TOOL)
+  --target ARCH     Cross-compile/fetch/package for target arch (ARMHF) using an external toolchain
+  --cross-dir PATH  Toolchain root dir (override of tools/.env CROSS_COMPILER; requires --target)
   --list            List available tools
   --clean           Clean build artifacts inside tools/
   --version         Shows version
@@ -68,7 +68,7 @@ Examples:
   ./build-tools.sh --package-all
   ./build-tools.sh --fetch busybox
   ./build-tools.sh --fetch armhf:busybox
-  ./build-tools.sh --fetch-all
+  ./build-tools.sh --fetch-all armhf
   ./build-tools.sh --target ARMHF --busybox
   ./build-tools.sh --target ARMHF --cross-dir /opt/toolchain --all
 
@@ -82,25 +82,35 @@ echo "Neonatox Live Boot Tools Builder - ${NLB_VERSION} Carlos Sanchez - 2007-20
 # ----------------------------------------------------------
 # AUTO DISCOVER AVAILABLE TOOLS
 # ----------------------------------------------------------
-AVAILABLE_TOOLS="$(cd "$TOOLS_DIR" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/.sh$//' | grep -v -E '^(lib-pack|lib-cross|publish)$' | tr '\n' ' ')"
+AVAILABLE_TOOLS="$(cd "$TOOLS_DIR" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/.sh$//' | grep -v -E '^(lib-.*|publish)$' | tr '\n' ' ')"
 
 # ----------------------------------------------------------
-# CROSS SETUP (lazy, once): resolve toolchain + OUT_DIR
+# CROSS SETUP: target/OUT_DIR is separate from the compiler.
+# fetch/package only need the target dir; compile resolves the
+# toolchain lazily on the first build_tool call.
 # ----------------------------------------------------------
-CROSS_SETUP_DONE=""
+TARGET_SETUP_DONE=""
+cross_setup_target() {
+    [ -n "$CROSS_ARCH" ] || return 0
+    [ -n "$TARGET_SETUP_DONE" ] && return 0
+    OUT_DIR="$TOOLS_DIR/output/$CROSS_ARCH"
+    export OUT_DIR CROSS_ARCH
+    echo -e "${YELLOW}[INFO]${NC} Cross target: ${CROSS_ARCH} -> $OUT_DIR (host $HOST_ARCH / libc $HOST_LIBC)"
+    TARGET_SETUP_DONE="1"
+}
+
+COMPILER_SETUP_DONE=""
 cross_setup() {
     [ -n "$CROSS_ARCH" ] || return 0
-    [ -n "$CROSS_SETUP_DONE" ] && return 0
+    cross_setup_target
+    [ -n "$COMPILER_SETUP_DONE" ] && return 0
     if [ -n "$CROSS_DIR" ]; then
         cross_resolve_from_dir "$CROSS_DIR" || exit 1
     fi
     resolve_compiler || {
         echo -e "${RED}[ERROR]${NC} No cross toolchain. Set CROSS_COMPILER in tools/.env or pass --cross-dir." ; exit 1
     }
-    OUT_DIR="$TOOLS_DIR/output/$CROSS_ARCH"
-    export OUT_DIR CROSS_ARCH
-    echo -e "${YELLOW}[INFO]${NC} Cross target: ${CROSS_ARCH} -> $OUT_DIR (host $HOST_ARCH / libc $HOST_LIBC)"
-    CROSS_SETUP_DONE="1"
+    COMPILER_SETUP_DONE="1"
 }
 
 # ----------------------------------------------------------
@@ -259,7 +269,16 @@ while [ $# -gt 0 ]; do
         --fetch-all)
             set_action fetch-all
             case "${1:-}" in
-                armhf|arm|aarch64) FETCH_ARCH="$1"; shift ;;
+                --*) ;;
+                "") ;;
+                *)
+                    FETCH_ARG="$1"
+                    shift
+                    case "$(echo "$FETCH_ARG" | tr '[:lower:]' '[:upper:]')" in
+                        ARMHF) FETCH_ARCH="armhf" ;;
+                        *) echo -e "${RED}[ERROR]${NC} Unsupported arch: $FETCH_ARG (only ARMHF for now)"; exit 1 ;;
+                    esac
+                ;;
             esac
         ;;
         --fetch)
@@ -289,6 +308,20 @@ done
 
 [ -n "$ACTION" ] || { show_help; exit 1; }
 
+if [ -n "$CROSS_DIR" ] && [ -z "$CROSS_ARCH" ]; then
+    echo -e "${RED}[ERROR]${NC} --cross-dir requiere --target ARMHF" >&2
+    exit 1
+fi
+
+# --fetch-all [ARMHF] equivale a --target ARMHF --fetch-all
+if [ -n "$FETCH_ARCH" ]; then
+    if [ -n "$CROSS_ARCH" ] && [ "$CROSS_ARCH" != "$FETCH_ARCH" ]; then
+        echo -e "${RED}[ERROR]${NC} Arquitecturas conflictivas: --target $CROSS_ARCH y --fetch-all $FETCH_ARCH" >&2
+        exit 1
+    fi
+    CROSS_ARCH="$FETCH_ARCH"
+fi
+
 case "$ACTION" in
     build)
         for t in $BUILD_TOOLS; do
@@ -310,15 +343,22 @@ case "$ACTION" in
         clean_tools
     ;;
     package-all)
-        cross_setup
+        cross_setup_target
+        PACK_OK=0
+        PACK_FAIL=0
         for t in $AVAILABLE_TOOLS; do
             if package_tool "$t"; then
                 manifest_add "$t"
+                PACK_OK=$((PACK_OK + 1))
+            else
+                PACK_FAIL=$((PACK_FAIL + 1))
             fi
         done
+        echo -e "${YELLOW}[SUMMARY]${NC} package-all: $PACK_OK ok, $PACK_FAIL fallidos"
+        [ "$PACK_FAIL" -eq 0 ] || exit 1
     ;;
     package)
-        cross_setup
+        cross_setup_target
         if package_tool "$ACTION_ARG"; then
             manifest_add "$ACTION_ARG"
         else
@@ -326,15 +366,23 @@ case "$ACTION" in
         fi
     ;;
     fetch-all)
-        cross_setup
-        if [ -n "$FETCH_ARCH" ]; then
-            OUT_DIR="$TOOLS_DIR/output/$FETCH_ARCH"
-            export OUT_DIR
-            echo -e "${YELLOW}[INFO]${NC} Fetching all tools for $FETCH_ARCH -> $OUT_DIR"
+        [ -n "$FETCH_ARCH" ] && CROSS_ARCH="$FETCH_ARCH"
+        cross_setup_target
+        FETCH_ARCH_EFF="${FETCH_ARCH:-$CROSS_ARCH}"
+        if [ -n "$FETCH_ARCH_EFF" ]; then
+            echo -e "${YELLOW}[INFO]${NC} Fetching all tools for $FETCH_ARCH_EFF -> $OUT_DIR"
         fi
+        FETCH_OK=0
+        FETCH_FAIL=0
         for t in $AVAILABLE_TOOLS; do
-            fetch_tool "$t" "$FETCH_ARCH" || true
+            if fetch_tool "$t" "$FETCH_ARCH_EFF"; then
+                FETCH_OK=$((FETCH_OK + 1))
+            else
+                FETCH_FAIL=$((FETCH_FAIL + 1))
+            fi
         done
+        echo -e "${YELLOW}[SUMMARY]${NC} fetch-all: $FETCH_OK ok, $FETCH_FAIL fallidos"
+        [ "$FETCH_FAIL" -eq 0 ] || exit 1
     ;;
     fetch)
         TOOL="$ACTION_ARG"
@@ -343,19 +391,25 @@ case "$ACTION" in
             *:*)
                 FETCH_ARCH="${TOOL%%:*}"
                 TOOL="${TOOL#*:}"
-                case "$FETCH_ARCH" in
-                    armhf|arm|aarch64) ;;
+                case "$(echo "$FETCH_ARCH" | tr '[:lower:]' '[:upper:]')" in
+                    ARMHF) FETCH_ARCH="armhf" ;;
                     *) echo -e "${RED}[ERROR]${NC} Unsupported arch: $FETCH_ARCH"; exit 1 ;;
                 esac
             ;;
         esac
         [ -n "$TOOL" ] || { echo -e "${RED}[ERROR]${NC} --fetch requires a tool name"; exit 1; }
-        cross_setup
         if [ -n "$FETCH_ARCH" ]; then
-            OUT_DIR="$TOOLS_DIR/output/$FETCH_ARCH"
-            export OUT_DIR
-            echo -e "${YELLOW}[INFO]${NC} Fetching $TOOL for $FETCH_ARCH -> $OUT_DIR"
+            if [ -n "$CROSS_ARCH" ] && [ "$CROSS_ARCH" != "$FETCH_ARCH" ]; then
+                echo -e "${RED}[ERROR]${NC} Arquitecturas conflictivas: --target $CROSS_ARCH y --fetch $FETCH_ARCH:$TOOL" >&2
+                exit 1
+            fi
+            CROSS_ARCH="$FETCH_ARCH"
         fi
-        fetch_tool "$TOOL" "$FETCH_ARCH" || exit 1
+        cross_setup_target
+        FETCH_ARCH_EFF="${FETCH_ARCH:-$CROSS_ARCH}"
+        if [ -n "$FETCH_ARCH_EFF" ]; then
+            echo -e "${YELLOW}[INFO]${NC} Fetching $TOOL for $FETCH_ARCH_EFF -> $OUT_DIR"
+        fi
+        fetch_tool "$TOOL" "$FETCH_ARCH_EFF" || exit 1
     ;;
 esac

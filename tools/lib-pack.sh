@@ -5,6 +5,8 @@
 # Requires TOOLS_DIR and OUT_DIR set by the sourcer.
 # ==========================================================
 
+. "$TOOLS_DIR/lib-toolmap.sh"
+
 # ----------------------------------------------------------
 # Artifact permissions: tools/output and tools/dist must be
 # world read/write, so a normal user can copy, delete or clean
@@ -62,22 +64,6 @@ tool_version() {
     else
         echo "unknown"
     fi
-}
-
-# ----------------------------------------------------------
-# Binaries shipped per tool (names inside OUT_DIR)
-# ----------------------------------------------------------
-tool_binaries() {
-    case "$1" in
-        busybox)        echo "busybox" ;;
-        bash)           echo "bash" ;;
-        e2fsprogs)      echo "mkfs.ext4 fsck.ext4" ;;
-        dropbear)       echo "dropbear dropbearkey" ;;
-        btrfsprogs)     echo "btrfs mkfs.btrfs" ;;
-        wpa_supplicant) echo "wpa_supplicant wpa_cli wpa_passphrase" ;;
-        zstd)           echo "zstd" ;;
-        *)              echo "" ;;
-    esac
 }
 
 manifest_path() { echo "$TOOLS_DIR/releases.sha256"; }

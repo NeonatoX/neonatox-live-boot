@@ -291,6 +291,11 @@ if [ -f "$PROFILE_LIB" ]; then
   for tool in $REQUIRES; do
     if [ -n "$TOOLS_DIR" ] && [ -f "$TOOLS_DIR/$tool" ]; then
       install -m0755 "$TOOLS_DIR/$tool" "$WDIR/usr/bin/$tool"
+    else
+      echo "Error: perfil $PROFILE requiere $tool y no está en --tools-dir (${TOOLS_DIR:-vacío})" >&2
+      echo "Ejecute ./build-tools.sh --$tool o verifique el release de tools" >&2
+      rm -rf "$WDIR"
+      exit 1
     fi
   done
 fi

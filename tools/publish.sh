@@ -32,23 +32,38 @@ if [ -f "$TOOLS_DIR/.env" ]; then
 fi
 
 # ----------------------------------------------------------
-# Arg: --target <arch> (ARMHF) to publish cross artifacts
+# Args: [--target <arch>] [tool...] [--all]
 # ----------------------------------------------------------
-if [ "$1" = "--target" ]; then
-    case "$(echo "$2" | tr '[:lower:]' '[:upper:]')" in
-        ARMHF) export CROSS_ARCH="armhf" ;;
-        "")    echo "[ERROR] --target requires an arch (ARMHF)" >&2; exit 1 ;;
-        *)     echo "[ERROR] Unsupported target: $2" >&2; exit 1 ;;
+SELECTED_ARGS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --target)
+            [ $# -ge 2 ] || { echo "[ERROR] --target requires an arch (ARMHF)" >&2; exit 1; }
+            case "$2" in
+                --*) echo "[ERROR] --target requires an arch (ARMHF)" >&2; exit 1 ;;
+            esac
+            case "$(echo "$2" | tr '[:lower:]' '[:upper:]')" in
+                ARMHF) export CROSS_ARCH="armhf" ;;
+                *)     echo "[ERROR] Unsupported target: $2" >&2; exit 1 ;;
+            esac
+            shift 2
+        ;;
+        --all)
+            SELECTED_ARGS="$SELECTED_ARGS all"
+            shift
+        ;;
+        --*)
+            echo "[ERROR] Unknown option: $1" >&2
+            exit 1
+        ;;
+        *)
+            SELECTED_ARGS="$SELECTED_ARGS $1"
+            shift
+        ;;
     esac
-    shift 2
-fi
+done
 
 if [ -n "$CROSS_ARCH" ]; then
-    if [ -z "$CROSS_COMPILER" ]; then
-        echo "[ERROR] CROSS_ARCH=$CROSS_ARCH requires CROSS_COMPILER in tools/.env" >&2
-        exit 1
-    fi
-    resolve_compiler || exit 1
     OUT_DIR="$TOOLS_DIR/output/$CROSS_ARCH"
     export OUT_DIR
     echo "[INFO] Publishing cross artifacts for $CROSS_ARCH from $OUT_DIR"
@@ -66,16 +81,18 @@ fi
 TOOLS_TAG="${TOOLS_TAG:-$(current_tools_tag)}"
 REPO="${TOOLS_REPO:-NeonatoX/neonatox-live-boot}"
 
-AVAILABLE_TOOLS="$(cd "$TOOLS_DIR" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/.sh$//' | grep -v -E '^(lib-pack|lib-cross|publish)$' | tr '\n' ' ')"
+AVAILABLE_TOOLS="$(cd "$TOOLS_DIR" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/.sh$//' | grep -v -E '^(lib-.*|publish)$' | tr '\n' ' ')"
 
-if [ $# -gt 0 ]; then
-    case "$*" in
-        *--all*|*all*) SELECTED="$AVAILABLE_TOOLS" ;;
-        *)             SELECTED="$*" ;;
-    esac
-else
-    SELECTED="$AVAILABLE_TOOLS"
-fi
+SELECTED=""
+for a in $SELECTED_ARGS; do
+    a="${a#--}"
+    if [ "$a" = "all" ]; then
+        SELECTED="$AVAILABLE_TOOLS"
+        break
+    fi
+    SELECTED="$SELECTED $a"
+done
+[ -n "$SELECTED" ] || SELECTED="$AVAILABLE_TOOLS"
 
 # ----------------------------------------------------------
 # 1. Package + manifest

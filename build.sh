@@ -53,6 +53,8 @@ else
 fi
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/tools/lib-toolmap.sh"
 
 # Function to check available space 
 check_tmp_space() {  
@@ -113,20 +115,6 @@ find_mkinitramfs() {
 }
 
 # ----------------------------------------------------------
-# bin_to_tool: map a required binary to its tools/*.sh builder.
-# ----------------------------------------------------------
-bin_to_tool() {
-    case "$1" in
-        bash|zstd)                          echo "$1" ;;
-        mkfs.ext4|fsck.ext4)                echo "e2fsprogs" ;;
-        dropbear|dropbearkey)               echo "dropbear" ;;
-        wpa_supplicant|wpa_cli|wpa_passphrase) echo "wpa_supplicant" ;;
-        btrfs|mkfs.btrfs)                   echo "btrfsprogs" ;;
-        *)                                  echo "" ;;
-    esac
-}
-
-# ----------------------------------------------------------
 # ensure_tool <tool> <binary-path>
 # Mode auto: fetch primero, compila si falla.
 # Mode fetch/compile: solo una vía.
@@ -143,7 +131,7 @@ ensure_tool() {
             "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" || true
             ;;
         *)
-            "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" && return 0
+            "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" && [ -f "$bin" ] && return 0
             "$SCRIPT_DIR/build-tools.sh" "--$tool" || true
             ;;
     esac
@@ -155,27 +143,66 @@ ensure_tool() {
 }
 
 # ----------------------------------------------------------
-# ensure_profile_tools <profile> <tools-dir>
+# ensure_profile_tools <profile> <tools-dir> [cross-arch]
 # Reads PROFILE_REQUIRES from initramfs/lib/init-<profile>.sh so the
-# tool list lives in one place.
+# tool list lives in one place. With cross-arch it never auto-builds:
+# it fails with the build-tools hint.
 # ----------------------------------------------------------
 ensure_profile_tools() {
-    local profile="$1" tools_dir="$2" bin tool
-    local lib
+    local profile="$1" tools_dir="$2" cross_arch="${3:-}" bin tool
+    local lib requires
     case "$profile" in
         netinstall) lib="$SCRIPT_DIR/initramfs/lib/init-net.sh" ;;
         *)          lib="$SCRIPT_DIR/initramfs/lib/init-$profile.sh" ;;
     esac
-    [ -f "$lib" ] || return 0
-    local requires
+    if [ ! -f "$lib" ]; then
+        echo -e "${RED}[ERROR]${NC} ${profile}: no existe $lib" >&2
+        return 1
+    fi
     requires=$(sed -n 's/^PROFILE_REQUIRES="\(.*\)"$/\1/p' "$lib")
     for bin in $requires; do
         [ -f "$tools_dir/$bin" ] && continue
         tool=$(bin_to_tool "$bin")
-        [ -n "$tool" ] || continue
+        if [ -z "$tool" ]; then
+            echo -e "${RED}[ERROR]${NC} ${profile}: binario requerido '$bin' sin tool asociado (tools/lib-toolmap.sh)" >&2
+            return 1
+        fi
+        if [ -n "$cross_arch" ]; then
+            echo -e "${RED}[ERROR]${NC} ${profile}: falta $tools_dir/$bin" >&2
+            echo -e "${YELLOW}[HINT]${NC} Ejecute: ./build-tools.sh --target $(echo "$cross_arch" | tr '[:lower:]' '[:upper:]') --$tool (y --all)" >&2
+            return 1
+        fi
         echo -e "${YELLOW}[INFO]${NC} ${profile}: ensuring $tool ($bin)..."
-        ensure_tool "$tool" "$tools_dir/$bin" || true
+        ensure_tool "$tool" "$tools_dir/$bin" || return 1
     done
+}
+
+# ----------------------------------------------------------
+# generate_ssh_hostkeys <dest-dir>
+# Genera host keys dropbear POR IMAGEN con dropbearkey nativo.
+# ----------------------------------------------------------
+generate_ssh_hostkeys() {
+    local dest="$1"
+    local native_dropbearkey="$SCRIPT_DIR/tools/output/dropbearkey"
+    if [ ! -f "$native_dropbearkey" ]; then
+        ensure_tool dropbear "$native_dropbearkey" || {
+            echo -e "${RED}[ERROR]${NC} dropbearkey nativo no disponible" >&2
+            return 1
+        }
+    fi
+    [ -f "$native_dropbearkey" ] || {
+        echo -e "${RED}[ERROR]${NC} dropbearkey nativo no disponible" >&2
+        return 1
+    }
+    echo -e "${YELLOW}[INFO]${NC} Generando dropbear host keys POR IMAGEN..."
+    mkdir -p "$dest"
+    rm -f "$dest"/*
+    "$native_dropbearkey" -t ed25519 -f "$dest/dropbear_ed25519_host_key" >/dev/null 2>&1 || {
+        echo -e "${RED}[ERROR]${NC} dropbearkey ed25519 falló" >&2; return 1; }
+    "$native_dropbearkey" -t rsa -s 2048 -f "$dest/dropbear_rsa_host_key" >/dev/null 2>&1 || {
+        echo -e "${RED}[ERROR]${NC} dropbearkey rsa falló" >&2; return 1; }
+    chmod 0600 "$dest"/*
+    return 0
 }
 
 # ----------------------------------------------------------
@@ -225,7 +252,9 @@ MAKE_ISO_ONLY=false
 DO_CLEAN=false
 DO_CLEAN_ALL=false
 COMPRESSION="zstd"
+COMPRESS_SET=false
 DECOMPRESS_MODULES=true
+DECOMPRESS_SET=false
 TOOLS_MODE="auto"
 
 show_help() {
@@ -282,10 +311,11 @@ while [[ $# -gt 0 ]]; do
         --compress)
             require_value "$1" "${2:-}"
             COMPRESSION="$2"
+            COMPRESS_SET=true
             shift
             ;;
-        --decompress-kernel-modules) DECOMPRESS_MODULES=true ;;
-        --no-decompress-kernel-modules) DECOMPRESS_MODULES=false ;;
+        --decompress-kernel-modules) DECOMPRESS_MODULES=true; DECOMPRESS_SET=true ;;
+        --no-decompress-kernel-modules) DECOMPRESS_MODULES=false; DECOMPRESS_SET=true ;;
         --fetch-tools) FETCH_TOOLS=true ;;
         --compile-tools) COMPILE_TOOLS=true ;;
         --version|-v) show_ver; exit 0 ;;
@@ -351,6 +381,18 @@ if [ "$EMBEDDED_MODE" = true ] && [ "$NETINSTALL_MODE" = true ]; then
     exit 1
 fi
 
+# --make-embedded no empaqueta ISO ni usa mkinitramfs con compresión/módulos
+if [ "$EMBEDDED_MODE" = true ]; then
+    if [ "$WITHOUT_MAKE_ISO" = true ] || [ "$MAKE_ISO_ONLY" = true ]; then
+        echo -e "${RED}[ERROR]${NC} --make-embedded no es compatible con --without-make-iso/--make-iso" >&2
+        exit 1
+    fi
+    if [ "$COMPRESS_SET" = true ] || [ "$DECOMPRESS_SET" = true ]; then
+        echo -e "${RED}[ERROR]${NC} --make-embedded no usa --compress ni --(no-)decompress-kernel-modules" >&2
+        exit 1
+    fi
+fi
+
 # --target solo tiene sentido junto a --make-embedded
 if [ -n "$EMBED_TARGET" ] && [ "$EMBEDDED_MODE" = false ]; then
     echo -e "${RED}[ERROR]${NC} --target solo es válido junto con --make-embedded" >&2
@@ -363,6 +405,16 @@ case "$COMPRESSION" in
     gz) ;;
     *) echo -e "${RED}[ERROR]${NC} Compresión no soportada: $COMPRESSION (zstd, xz, gz)" >&2; exit 1 ;;
 esac
+
+# Prefijo del nombre de ISO (compartido entre build normal y --make-iso)
+if [ "$NETINSTALL_MODE" = true ]; then
+    ISO_PREFIX="${BASE_NAME}-netinstall"
+else
+    ISO_PREFIX="${BASE_NAME}-live"
+fi
+if [ "$SYSTEM_MUSL" = true ]; then
+    ISO_PREFIX="${ISO_PREFIX}-musl"
+fi
 
 check_tmp_space
 ISO_DIR="$WORKDIR/iso"
@@ -411,8 +463,8 @@ if [ "$EMBEDDED_MODE" = true ]; then
             exit 1
         fi
         echo -e "${YELLOW}[INFO]${NC} Embedded: buscando busybox nativo..."
-        "$SCRIPT_DIR/build-tools.sh" --fetch busybox && [ -f "$BUSYBOX_BIN" ] || "$SCRIPT_DIR/build-tools.sh" --busybox
-        [ -f "$BUSYBOX_BIN" ] || { echo -e "${RED}[ERROR]${NC} busybox no disponible" >&2; exit 1; }
+        ensure_tool busybox "$BUSYBOX_BIN" || {
+            echo -e "${RED}[ERROR]${NC} busybox no disponible" >&2; exit 1; }
     fi
     # Busybox del arch, obligatorio. Validación POR ARCH:
     #   nativo: se ejecuta (check funcional);
@@ -428,30 +480,12 @@ if [ "$EMBEDDED_MODE" = true ]; then
     echo -e "${GREEN}[OK]${NC} busybox ready ($BUSYBOX_BIN)"
 
     # Tools del perfil: la lista vive en init-embedded.sh (PROFILE_REQUIRES).
-    # armhf: nunca se auto-construye (toolchain externo); error claro.
-    EMBED_LIB="$SCRIPT_DIR/initramfs/lib/init-embedded.sh"
-    EMBED_REQUIRES="$(sed -n 's/^PROFILE_REQUIRES="\(.*\)"$/\1/p' "$EMBED_LIB")"
-    for bin in $EMBED_REQUIRES; do
-        tool="$(bin_to_tool "$bin")"
-        [ -n "$tool" ] || continue
-        bin_path="$TOOLS_ARCH_DIR/$bin"
-        if [ ! -f "$bin_path" ]; then
-            if [ "$EMBED_ARCH" = "armhf" ]; then
-                echo -e "${RED}[ERROR]${NC} $bin_path no existe" >&2
-                echo -e "${YELLOW}[HINT]${NC} Ejecute: ./build-tools.sh --target ARMHF --$tool" >&2
-                exit 1
-            fi
-            echo -e "${YELLOW}[INFO]${NC} Embedded: buscando $tool nativo..."
-            "$SCRIPT_DIR/build-tools.sh" --fetch "$tool" && [ -f "$bin_path" ] || "$SCRIPT_DIR/build-tools.sh" "--$tool"
-            [ -f "$bin_path" ] || { echo -e "${RED}[ERROR]${NC} $tool no disponible en $bin_path" >&2; exit 1; }
-        fi
-    done
-
-    # dropbearkey NATIVO del host para generar las keys (agnósticas de arch)
-    NATIVE_DROPBEARKEY="$SCRIPT_DIR/tools/output/dropbearkey"
-    if [ ! -f "$NATIVE_DROPBEARKEY" ]; then
-        "$SCRIPT_DIR/build-tools.sh" --fetch dropbear && [ -f "$NATIVE_DROPBEARKEY" ] || "$SCRIPT_DIR/build-tools.sh" --dropbear
-        [ -f "$NATIVE_DROPBEARKEY" ] || { echo -e "${RED}[ERROR]${NC} dropbearkey nativo no disponible" >&2; exit 1; }
+    # nativo: respeta TOOLS_MODE (auto/fetch/compile); armhf: nunca se
+    # auto-construye (toolchain externo), error claro.
+    if [ "$EMBED_ARCH" = "armhf" ]; then
+        ensure_profile_tools embedded "$TOOLS_ARCH_DIR" armhf || exit 1
+    else
+        ensure_profile_tools embedded "$TOOLS_ARCH_DIR" || exit 1
     fi
     echo -e "${GREEN}[OK]${NC} tools del perfil ready ($TOOLS_ARCH_DIR)"
 
@@ -463,14 +497,7 @@ if [ "$EMBEDDED_MODE" = true ]; then
     [ -f "$SCRIPT_DIR/initramfs/disk-wizard.sh" ] && \
         cp "$SCRIPT_DIR/initramfs/disk-wizard.sh" "$EXTRA_DIR/"
 
-    echo -e "${YELLOW}[INFO]${NC} Generando dropbear host keys POR IMAGEN..."
-    mkdir -p "$EXTRA_DIR/ssh-hostkeys"
-    rm -f "$EXTRA_DIR/ssh-hostkeys/"*
-    "$NATIVE_DROPBEARKEY" -t ed25519 -f "$EXTRA_DIR/ssh-hostkeys/dropbear_ed25519_host_key" >/dev/null 2>&1 || {
-        echo -e "${RED}[ERROR]${NC} dropbearkey ed25519 falló" >&2; exit 1; }
-    "$NATIVE_DROPBEARKEY" -t rsa -s 2048 -f "$EXTRA_DIR/ssh-hostkeys/dropbear_rsa_host_key" >/dev/null 2>&1 || {
-        echo -e "${RED}[ERROR]${NC} dropbearkey rsa falló" >&2; exit 1; }
-    chmod 0600 "$EXTRA_DIR/ssh-hostkeys/"*
+    generate_ssh_hostkeys "$EXTRA_DIR/ssh-hostkeys" || exit 1
     echo "embedded" > "$EXTRA_DIR/neonatox-mode"
     echo -e "${GREEN}[OK]${NC} keys + marcador listos (ganan los que trae la imagen)"
 
@@ -528,8 +555,12 @@ CURRENT_SECTION="pre-checks"
 
 echo -e "${YELLOW}[CHECK]${NC} validating environment..."
 
-# Binarios siempre requeridos
-REQUIRED_BINS="
+if [ "$MAKE_ISO_ONLY" = true ]; then
+    # --make-iso solo empaqueta artefactos existentes: solo requiere xorriso
+    REQUIRED_BINS="xorriso"
+else
+    # Binarios siempre requeridos
+    REQUIRED_BINS="
 grub-mkimage
 grub-mkstandalone
 cpio
@@ -545,16 +576,17 @@ unzstd
 tools/output/busybox
 "
 
-# mksquashfs no necesario en modo netinstall
-if [ "$NETINSTALL_MODE" = false ]; then
-    REQUIRED_BINS="$REQUIRED_BINS
+    # mksquashfs no necesario en modo netinstall
+    if [ "$NETINSTALL_MODE" = false ]; then
+        REQUIRED_BINS="$REQUIRED_BINS
 mksquashfs"
-fi
+    fi
 
-# xorriso no necesario solo con --without-make-iso
-if [ "$WITHOUT_MAKE_ISO" = false ]; then
-    REQUIRED_BINS="$REQUIRED_BINS
+    # xorriso no necesario solo con --without-make-iso
+    if [ "$WITHOUT_MAKE_ISO" = false ]; then
+        REQUIRED_BINS="$REQUIRED_BINS
 xorriso"
+    fi
 fi
 
 for bin in $REQUIRED_BINS; do
@@ -577,18 +609,20 @@ for bin in $REQUIRED_BINS; do
     fi
 done
 
-REQUIRED_DIRS="
+if [ "$MAKE_ISO_ONLY" = false ]; then
+    REQUIRED_DIRS="
 /boot
 /usr/lib/grub
 /lib/modules
 "
 
-for dir in $REQUIRED_DIRS; do
-    if [ ! -d "$dir" ]; then
-        echo -e "${RED}[ERROR]${NC} missing required directory: $dir"
-        exit 11
-    fi
-done
+    for dir in $REQUIRED_DIRS; do
+        if [ ! -d "$dir" ]; then
+            echo -e "${RED}[ERROR]${NC} missing required directory: $dir"
+            exit 11
+        fi
+    done
+fi
 
 [ -f "$BG_IMG" ] || {
     if [ "$MAKE_ISO_ONLY" = true ]; then
@@ -606,7 +640,12 @@ echo -e "${GREEN}[OK]${NC} environment valid"
 # ----------------------------------------------------------
 if [ "$MAKE_ISO_ONLY" = true ]; then
     echo -e "${YELLOW}[INFO]${NC} Modo solo empaquetado ISO"
-    for f in "$SQUASHFS" "$INITRAMFS_IMG" "$GRUB_DIR/grub.cfg" "$GRUB_DIR/i386-pc/eltorito.img" "$EFI_DIR/BOOTX64.EFI"; do
+    ISO_FILE="$OUTDIR/${ISO_PREFIX}-${VERSION}-${ARCH}.iso"
+    ISO_ARTIFACTS="$INITRAMFS_IMG $GRUB_DIR/grub.cfg $GRUB_DIR/i386-pc/eltorito.img $EFI_DIR/BOOTX64.EFI"
+    if [ "$NETINSTALL_MODE" = false ]; then
+        ISO_ARTIFACTS="$SQUASHFS $ISO_DIR/rootfs.sha256 $ISO_ARTIFACTS"
+    fi
+    for f in $ISO_ARTIFACTS; do
         if [ ! -f "$f" ]; then
             echo -e "${RED}[ERROR]${NC} Artefacto faltante: $f" >&2
             echo -e "${RED}[ERROR]${NC} Ejecute ./build.sh --without-make-iso primero" >&2
@@ -615,11 +654,11 @@ if [ "$MAKE_ISO_ONLY" = true ]; then
     done
 
     echo -e "${YELLOW}[INFO]${NC} Building final ISO..."
-    make_iso "$OUTDIR/${ISO_NAME}-${VERSION}-${ARCH}.iso"
+    make_iso "$ISO_FILE"
 
     echo "============================================"
     echo -e "${YELLOW}ISO READY${NC}:"
-    echo -e "${GREEN}$OUTDIR/${ISO_NAME}-${VERSION}-${ARCH}.iso${NC}"
+    echo -e "${GREEN}$ISO_FILE${NC}"
     echo "============================================"
 
     # world rw (recursive): the ISO is built as root
@@ -822,9 +861,9 @@ echo -e "${GREEN}[OK]${NC} busybox validated"
 # 2. Auto-build profile tools if needed (list from PROFILE_REQUIRES)
 # ----------------------------------------------------------
 if [ "$NETINSTALL_MODE" = true ]; then
-    ensure_profile_tools netinstall "$SCRIPT_DIR/tools/output"
+    ensure_profile_tools netinstall "$SCRIPT_DIR/tools/output" || exit 1
 else
-    ensure_profile_tools live "$SCRIPT_DIR/tools/output"
+    ensure_profile_tools live "$SCRIPT_DIR/tools/output" || exit 1
 fi
 
 # ----------------------------------------------------------
@@ -842,6 +881,9 @@ if [ "$NETINSTALL_MODE" = true ]; then
         cp "$SCRIPT_DIR/initramfs/wifi-config.sh" "$EXTRA_DIR/"
     [ -f "$SCRIPT_DIR/initramfs/disk-wizard.sh" ] && \
         cp "$SCRIPT_DIR/initramfs/disk-wizard.sh" "$EXTRA_DIR/"
+
+    # Host keys SSH por imagen (fingerprint estable entre boots)
+    generate_ssh_hostkeys "$EXTRA_DIR/ssh-hostkeys" || exit 1
 
     # nhopkg (clone + meson install)
     echo -e "${YELLOW}[INFO]${NC} Cloning nhopkg..."
@@ -1090,19 +1132,12 @@ CURRENT_SECTION="final iso build"
 
 echo -e "${YELLOW}[INFO]${NC} Building final ISO..."
 
-if [ "$NETINSTALL_MODE" = true ]; then
-    ISO_NAME="${BASE_NAME}-netinstall"
-fi
-
-if [ "$SYSTEM_MUSL" = true ]; then
-    ISO_NAME="${ISO_NAME}-musl"
-fi
-
-make_iso "$OUTDIR/${ISO_NAME}-${VERSION}-${ARCH}.iso"
+ISO_FILE="$OUTDIR/${ISO_PREFIX}-${VERSION}-${ARCH}.iso"
+make_iso "$ISO_FILE"
 
 echo "============================================"
 echo -e "${YELLOW}ISO READY${NC}:"
-echo -e "${GREEN}$OUTDIR/${ISO_NAME}-${VERSION}-${ARCH}.iso${NC}"
+echo -e "${GREEN}$ISO_FILE${NC}"
 echo "============================================"
 
 # world rw (recursive): the ISO is built as root

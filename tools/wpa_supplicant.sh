@@ -270,11 +270,15 @@ STDALONE
     fi
 fi
 
-if [ "$WPA_PP_LINKED" != true ]; then
-    echo -e "${YELLOW}[WARN]${NC} wpa_passphrase not built (non-fatal, wifi-config will use wpa_cli)" >&2
-else
-    echo -e "${GREEN}[OK]${NC} wpa_passphrase ready"
+if [ "$WPA_PP_LINKED" != true ] || [ ! -f wpa_passphrase ]; then
+    echo -e "${RED}[ERROR]${NC} wpa_passphrase not built (required by PROFILE_REQUIRES)" >&2
+    exit 1
 fi
+if ! file wpa_passphrase | grep -q "statically linked"; then
+    echo -e "${RED}[ERROR]${NC} wpa_passphrase is not static!" >&2
+    exit 1
+fi
+echo -e "${GREEN}[OK]${NC} wpa_passphrase ready"
 
 echo -e "${GREEN}[OK]${NC} Static wpa_supplicant verified"
 
@@ -283,7 +287,7 @@ mkdir -p "$DEST"
 
 install -m755 wpa_supplicant    "$DEST/wpa_supplicant"
 install -m755 wpa_cli           "$DEST/wpa_cli"
-[ -f wpa_passphrase ] && install -m755 wpa_passphrase "$DEST/wpa_passphrase"
+install -m755 wpa_passphrase    "$DEST/wpa_passphrase"
 
 echo "$WPA_V" > "$DEST/wpa_supplicant.version"
 
