@@ -176,6 +176,12 @@ check_cross_artifacts() {
                     FAIL=1
                 fi
             ;;
+            aarch64|arm64)
+                if ! file "$f" | grep -qE "ARM aarch64|AArch64"; then
+                    echo "[ERROR] $f is not an AArch64 binary"
+                    FAIL=1
+                fi
+            ;;
         esac
     done
     return $FAIL
