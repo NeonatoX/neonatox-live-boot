@@ -1,5 +1,7 @@
 case "${1:-live}" in
     live)
+        # Fuera de Ventoy, ISO_TEST no debe quedar montado por intentos
+        # fallidos; ISO_MNT (/mnt/iso) sí sigue montado (squashfs/boot).
         if [ "$FOUND_DEV" != "ventoy_iso" ]; then
             umount "$ISO_TEST" 2>/dev/null || true
         fi

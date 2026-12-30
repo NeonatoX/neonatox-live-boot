@@ -6,7 +6,6 @@ ISO_MNT="/mnt/iso"
 ISO_TEST="/mnt/iso_test"
 FOUND_DEV=""
 VENTOY_MODE=0
-FOUND_MATCH=0
 OVERLAY_TYPE="tmpfs"
 
 check_rootfs_hash() {
@@ -18,9 +17,8 @@ check_rootfs_hash() {
 }
 
 # verify_rootfs <mountpoint> <label>: check rootfs.sha256 before mounting.
-# Full hash with checkhash=1, otherwise a fast file compare. On success it
-# sets FOUND_MATCH=1 and returns 0. On failure it returns 1 and the caller
-# handles the umount/loop cleanup.
+# Full hash with checkhash=1, otherwise a fast file compare. Returns 0 on
+# success, 1 on failure (the caller handles the umount/loop cleanup).
 verify_rootfs() {
     local mnt="$1" label="$2"
     if [ ! -f "$mnt/rootfs.sha256" ]; then
@@ -45,7 +43,6 @@ verify_rootfs() {
             return 1
         fi
     fi
-    FOUND_MATCH=1
     return 0
 }
 

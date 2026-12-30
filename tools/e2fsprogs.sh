@@ -92,7 +92,7 @@ JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 
 echo -e "${YELLOW}[INFO]${NC} Compiling essential parts..."
 make -j"$JOBS" libs
-make -j"$JOBS" -C misc mke2fs tune2fs badblocks
+make -j"$JOBS" -C misc mke2fs
 make -j"$JOBS" -C e2fsck e2fsck
 
 # ----------------------------------------------------------
@@ -105,7 +105,7 @@ find . -type f -executable -exec "$STRIP_BIN" --strip-unneeded {} \; 2>/dev/null
 # ----------------------------------------------------------
 # Validate static build
 # ----------------------------------------------------------
-for bin in misc/mke2fs e2fsck/e2fsck misc/tune2fs; do
+for bin in misc/mke2fs e2fsck/e2fsck; do
     if [ -f "$bin" ] && ! file "$bin" | grep -q "statically linked"; then
         echo -e "${RED}[ERROR]${NC} $bin is not static!"
         exit 1
@@ -117,11 +117,9 @@ echo -e "${GREEN}[OK]${NC} Static binaries verified"
 DEST="$OUT_DIR"
 mkdir -p "$DEST"
 
-# Copy ONLY the real binaries
+# Install the binaries shipped by the tool
 install -m755 misc/mke2fs    "$DEST/mkfs.ext4"
 install -m755 e2fsck/e2fsck  "$DEST/fsck.ext4"
-# install -m755 misc/tune2fs   "$DEST/tune2fs"
-# install -m755 misc/badblocks "$DEST/badblocks"
 
 echo "$VERSION" > "$DEST/e2fsprogs.version"
 

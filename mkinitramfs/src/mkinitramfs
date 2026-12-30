@@ -123,7 +123,6 @@ else
   HOOKDIR=/usr/share/mkinitramfs/hooks
 fi
 
-: "${COMPRESSION:=zstd}"
 : "${SPLASH:=none}"
 
 if [ -n "$CUSTOM_STAGING" ]; then
@@ -210,11 +209,9 @@ copy() {
 
 # ----------------------------------------------------------
 # SELECCIÓN DE BUSYBOX
-# Todos los perfiles (disk incluido, desde P0 — init unificado):
-# busybox ESTÁTICO obligatorio desde --tools-dir. El fallback glibc
-# (ldd + coreutils del host) era del antiguo init.in y no cubre los
-# applets del init unificado (setsid/grep/seq): queda como código
-# legacy inalcanzable (ver bloques [ -z "$BB_BIN" ] posteriores).
+# Todos los perfiles (disk incluido, desde P0 — init unificado)
+# requieren busybox ESTÁTICO desde --tools-dir: cubre los applets
+# del init unificado (setsid/grep/seq/switch_root/etc.).
 # ----------------------------------------------------------
 BB_BIN=""
 
@@ -231,8 +228,9 @@ case "$PROFILE" in
 esac
 
 # ----------------------------------------------------------
-# BUSYBOX + symlinks de applets (cualquier perfil con busybox)
-# MUST come before ldd blocks so el fallback glibc solo corre sin busybox
+# BUSYBOX + symlinks de applets (todos los perfiles)
+# Debe instalarse antes de resolver las libs de los binarios
+# retenidos (udev/lvm/mdadm) del perfil disk.
 # ----------------------------------------------------------
 
 # Applets del perfil embedded (fallback SOLO cuando --list no es posible):
@@ -330,7 +328,7 @@ if [ "$PROFILE" = "disk" ] && [ -x /usr/sbin/lvm ]; then
   done
 fi
 
-# Bibliotecas únicas (vale para ambas ramas: glibc completa o solo las retenidas)
+# Bibliotecas únicas de los binarios retenidos (perfil disk; udev/lvm/mdadm)
 # libsystemd-{shared,core} viajan con el árbol /usr/lib/systemd copiado completo (rpath $ORIGIN/../systemd)
 sort "$unsorted" | uniq | while read lib; do
   case "$lib" in

@@ -65,14 +65,18 @@ setup_ssh() {
     else
         echo "root:x:0:0:root:/root:/bin/sh" > /etc/passwd
     fi
-    ROOT_HASH="$(printf '%s' 'neonatox' | cryptpw -m sha512)"
-    if [ -s /etc/shadow ]; then
-        grep -q '^root:' /etc/shadow || echo "root:$ROOT_HASH:1:0:99999:7:::" >> /etc/shadow
+    if [ -s /etc/shadow ] && grep -q '^root:' /etc/shadow; then
+        echo -e "${GREEN}[OK]${NC} root password: from baked /etc/shadow"
     else
-        echo "root:$ROOT_HASH:1:0:99999:7:::" > /etc/shadow
+        ROOT_HASH="$(printf '%s' 'neonatox' | cryptpw -m sha512)"
+        if [ -s /etc/shadow ]; then
+            echo "root:$ROOT_HASH:1:0:99999:7:::" >> /etc/shadow
+        else
+            echo "root:$ROOT_HASH:1:0:99999:7:::" > /etc/shadow
+        fi
+        echo -e "${GREEN}[OK]${NC} root password: neonatox"
     fi
     chmod 0600 /etc/shadow 2>/dev/null || true
-    echo -e "${GREEN}[OK]${NC} root password: neonatox"
     # Host keys horneadas por imagen (hook pre-pack/55-ssh-hostkeys).
     # Solo se regeneran como fallback si la imagen no las trae.
     if [ ! -f /etc/dropbear/dropbear_ed25519_host_key ]; then
