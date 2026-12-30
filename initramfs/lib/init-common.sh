@@ -29,6 +29,13 @@ debug_shell() {
     run_shell
 }
 
+cmdline_has() {
+    case " ${CMDLINE:-$(cat /proc/cmdline 2>/dev/null)} " in
+        *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
+
 phase_kill_children() {
     kill $(jobs -p) 2>/dev/null
     wait 2>/dev/null

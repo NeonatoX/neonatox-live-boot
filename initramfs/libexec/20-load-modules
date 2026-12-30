@@ -36,6 +36,6 @@ done
 sleep 1
 mdev -s
 echo -e "${GREEN}[OK]${NC} modules loaded"
-if echo "$CMDLINE" | grep -q "debug=1" || [ "${initrd_debug:-0}" != "0" ]; then
+if cmdline_has debug=1 || [ "${initrd_debug:-0}" != "0" ]; then
     lsmod 2>/dev/null | head -25
 fi

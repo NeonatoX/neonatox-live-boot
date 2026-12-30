@@ -25,7 +25,7 @@ verify_rootfs() {
         echo -e "${RED}[ERROR]${NC} rootfs.sha256 missing in ISO"
         return 1
     fi
-    if echo "$CMDLINE" | grep -q "checkhash=1"; then
+    if cmdline_has checkhash=1; then
         echo -e "${YELLOW}[INFO]${NC} full rootfs hash verification"
         CALC="$(sha256sum "$mnt/rootfs.squashfs" | awk '{print $1}')"
         if [ "$CALC" = "$ROOTFS_HASH" ]; then
@@ -47,7 +47,7 @@ verify_rootfs() {
 }
 
 setup_overlay() {
-    if grep -q "zram=1" /proc/cmdline; then
+    if cmdline_has zram=1; then
         TOTAL_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
         if [ "$TOTAL_KB" -ge 262144 ]; then
             if [ "$TOTAL_KB" -lt 4194304 ]; then
@@ -184,7 +184,7 @@ mount_overlay() {
 }
 
 run_live_config() {
-    if echo "$CMDLINE" | grep -q "neoconfig=1"; then
+    if cmdline_has neoconfig=1; then
         echo -e "${YELLOW}[INFO]${NC} Running Live Setup..."
         if [ -x /live-config.sh ]; then
             /live-config.sh

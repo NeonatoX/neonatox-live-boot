@@ -16,6 +16,10 @@ for arg in $CMDLINE; do
         initrd_debug=*) initrd_debug="${arg#initrd_debug=}" ;;
     esac
 done
+case "$initrd_debug" in
+    0|1|2|3) ;;
+    *) initrd_debug=0 ;;
+esac
 export initrd_debug
 [ "$DEBUG" = 1 ] && set -x
 
