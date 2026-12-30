@@ -103,13 +103,21 @@ relax_perms() {
 # find_mkinitramfs: locate the mkinitramfs script.
 # ----------------------------------------------------------
 find_mkinitramfs() {
-    local cand
+    local cand help
     for cand in \
         "$SCRIPT_DIR/mkinitramfs/src/mkinitramfs" \
         "$SCRIPT_DIR/../mkinitramfs/src/mkinitramfs" \
         /usr/sbin/mkinitramfs \
         /usr/bin/mkinitramfs; do
-        [ -x "$cand" ] && { echo "$cand"; return 0; }
+        [ -x "$cand" ] || continue
+        help="$("$cand" --help 2>/dev/null || true)"
+        if printf '%s\n' "$help" | grep -q -- '--profile' && \
+           printf '%s\n' "$help" | grep -q -- '--hooks-dir' && \
+           printf '%s\n' "$help" | grep -q -- '--neonatox-dir'; then
+            echo "$cand"
+            return 0
+        fi
+        echo -e "${YELLOW}[WARN]${NC} $cand no soporta --profile/--hooks-dir/--neonatox-dir; ignorando" >&2
     done
     return 1
 }
@@ -448,6 +456,7 @@ if [ "$EMBEDDED_MODE" = true ]; then
 
     SYSROOT_DIR="$OUTDIR/neonatox-sysroot-$EMBED_ARCH"
     EXTRA_DIR="$WORKDIR/extra"
+    EMBED_PROFILE_BINS="$(sed -n 's/^PROFILE_REQUIRES="\(.*\)"$/\1/p' "$SCRIPT_DIR/initramfs/lib/init-embedded.sh")"
     rm -rf "$SYSROOT_DIR"
     mkdir -p "$EXTRA_DIR" "$SYSROOT_DIR"
 
@@ -538,7 +547,7 @@ if [ "$EMBEDDED_MODE" = true ]; then
     echo "  arch    : $EMBED_ARCH"
     echo "  perfil  : embedded ($(cat "$SYSROOT_DIR/etc/neonatox-mode"))"
     echo "  init    : $(readlink -f "$SYSROOT_DIR/init")"
-    echo "  bins    : busybox dropbear wpa_supplicant mkfs.ext4 zstd btrfs bash"
+    echo "  bins    : busybox ${EMBED_PROFILE_BINS}"
     echo "  ssh keys: generadas por imagen (fingerprint estable entre boots)"
     echo "  kernel  : NO incluido (añade el tuyo)"
     echo "============================================"
@@ -564,17 +573,31 @@ else
 grub-mkimage
 grub-mkstandalone
 cpio
-xz
 sha256sum
 depmod
 modprobe
 mknod
 realpath
-unxz
-gunzip
-unzstd
 tools/output/busybox
 "
+
+    # Compresor del initramfs según --compress
+    case "$COMPRESSION" in
+        zstd) REQUIRED_BINS="$REQUIRED_BINS
+zstd" ;;
+        xz)   REQUIRED_BINS="$REQUIRED_BINS
+xz" ;;
+        gz)   REQUIRED_BINS="$REQUIRED_BINS
+gzip" ;;
+    esac
+
+    # Descompresores de módulos del kernel solo si se van a descomprimir
+    if [ "$DECOMPRESS_MODULES" = true ]; then
+        REQUIRED_BINS="$REQUIRED_BINS
+unzstd
+gunzip
+unxz"
+    fi
 
     # mksquashfs no necesario en modo netinstall
     if [ "$NETINSTALL_MODE" = false ]; then
