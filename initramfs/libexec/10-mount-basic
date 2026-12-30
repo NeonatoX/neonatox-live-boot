@@ -9,7 +9,14 @@ else
 fi
 
 mount -t tmpfs tmpfs /run
-ln -sf /run /var/run 2>/dev/null || mkdir -p /var/run
+mkdir -p /var
+if [ -L /var/run ]; then
+    ln -sf /run /var/run
+elif [ -d /var/run ]; then
+    rmdir /var/run 2>/dev/null && ln -s /run /var/run || true
+else
+    ln -s /run /var/run
+fi
 
 mkdir -p /dev/pts
 mount -t devpts devpts -o gid=5,mode=0620 /dev/pts 2>/dev/null || true
