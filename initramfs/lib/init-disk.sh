@@ -98,8 +98,9 @@ activate_lvm() {
 
 do_try_resume() {
     case "$resume" in
-        UUID=*) eval "$resume"; resume="/dev/disk/by-uuid/$UUID" ;;
-        LABEL=*) eval "$resume"; resume="/dev/disk/by-label/$LABEL" ;;
+        UUID=*)     resume="/dev/disk/by-uuid/${resume#UUID=}" ;;
+        PARTUUID=*) resume="/dev/disk/by-partuuid/${resume#PARTUUID=}" ;;
+        LABEL=*)    resume="/dev/disk/by-label/${resume#LABEL=}" ;;
     esac
     if $noresume || ! [ -b "$resume" ]; then
         return
@@ -115,11 +116,12 @@ do_mount_root() {
     rootflags="${rootflags}$ro"
 
     case "$root" in
-        /dev/*)    device=$root ;;
-        UUID=*)    eval "$root"; device="/dev/disk/by-uuid/$UUID" ;;
-        PARTUUID=*) eval "$root"; device="/dev/disk/by-partuuid/$PARTUUID" ;;
-        LABEL=*)   eval "$root"; device="/dev/disk/by-label/$LABEL" ;;
-        "")        echo -e "${RED}[ERROR]${NC} No root device specified"; return 1 ;;
+        /dev/*)     device=$root ;;
+        UUID=*)     device="/dev/disk/by-uuid/${root#UUID=}" ;;
+        PARTUUID=*) device="/dev/disk/by-partuuid/${root#PARTUUID=}" ;;
+        LABEL=*)    device="/dev/disk/by-label/${root#LABEL=}" ;;
+        "")         echo -e "${RED}[ERROR]${NC} No root device specified"; return 1 ;;
+        *)          echo -e "${RED}[ERROR]${NC} Unsupported root spec: $root"; return 1 ;;
     esac
 
     local wait=0

@@ -36,7 +36,7 @@ show_menu() {
     stty sane < /dev/tty1
 
     echo "" > /dev/tty1
-    clear
+    clear > /dev/tty1 2>/dev/null || true
     echo -e "${BLUE}═════════════════════════════════════════${NC}" > /dev/tty1
     echo -e "${GREEN}   NEONATOX LIVE BOOT CONFIGURATION${NC}" > /dev/tty1
     echo -e "${BLUE}═════════════════════════════════════════${NC}" > /dev/tty1
@@ -170,6 +170,7 @@ EOF
         echo "$LIVE_USER:$PASS_HASH:1:0:99999:7:::" \
             >> "$NEWROOT/etc/shadow"
     fi
+    chmod 0600 "$NEWROOT/etc/shadow" 2>/dev/null || true
 
     grep -q "^$LIVE_USER:" "$NEWROOT/etc/group" 2>/dev/null || \
         echo "$LIVE_USER:x:$LIVE_UID:" \
@@ -222,23 +223,29 @@ EOF
 disable_display_managers() {
     echo "Disabling screen managers (if any are active)..."
     
-    # Find and remove links to screen manager services
+    # Find and remove links to screen manager services (SysV/OpenRC/systemd)
     for manager in gdm lightdm lxdm sddm xdm; do
-        # Search in all common runlevel directories
+        # Search in all common runlevel / systemd directories
         for dir in "$NEWROOT/etc/rc.d" \
                    "$NEWROOT/etc/rc0.d" "$NEWROOT/etc/rc1.d" "$NEWROOT/etc/rc2.d" \
                    "$NEWROOT/etc/rc3.d" "$NEWROOT/etc/rc4.d" "$NEWROOT/etc/rc5.d" \
                    "$NEWROOT/etc/rc6.d" "$NEWROOT/etc/rcS.d" \
-                   "$NEWROOT/etc/runlevels"; do
+                   "$NEWROOT/etc/runlevels" \
+                   "$NEWROOT/etc/systemd/system" \
+                   "$NEWROOT/etc/systemd/system/multi-user.target.wants" \
+                   "$NEWROOT/etc/systemd/system/graphical.target.wants"; do
             
             if [ -d "$dir" ]; then
-                find "$dir" -name "*$manager*" -type l -delete 2>/dev/null
+                find "$dir" -maxdepth 1 -name "*$manager*" -type l -delete 2>/dev/null
             fi
         done
     done
+    find "$NEWROOT/etc/systemd/system" -maxdepth 1 \
+        -name 'display-manager.service' -type l -delete 2>/dev/null
 }
 
 # Configure autologin according to the system
+disable_display_managers
 if [ -x "$NEWROOT/bin/systemctl" ] || [ -d "$NEWROOT/usr/lib/systemd" ]; then
     # Systemd
     mkdir -p "$NEWROOT/etc/systemd/system/getty@tty1.service.d"
@@ -251,8 +258,6 @@ EOF
 
 elif [ -f "$NEWROOT/etc/inittab" ]; then
     # SysVinit/OpenRC
-    disable_display_managers
-    
     # Backup and modify inittab
     cp -f "$NEWROOT/etc/inittab" "$NEWROOT/etc/inittab.bak" 2>/dev/null
     sed -i '/^tty1::/d' "$NEWROOT/etc/inittab"
