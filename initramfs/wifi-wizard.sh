@@ -43,12 +43,22 @@ case "$1" in
         ip link set "$interface" up 2>/dev/null
         ;;
     bound|renew)
-        ip addr add "$ip/${mask:-24}" dev "$interface"
+        ip addr add "$ip/${subnet:-${mask:-24}}" dev "$interface"
         [ -n "$router" ] && for r in $router; do
             ip route add default via "$r" dev "$interface" 2>/dev/null || true
         done
-        echo "nameserver 1.1.1.1" > /etc/resolv.conf
-        echo "nameserver 8.8.8.8" >> /etc/resolv.conf
+        mkdir -p /etc
+        if [ -n "$dns" ]; then
+            : > /etc/resolv.conf
+            for d in $dns; do
+                echo "nameserver $d" >> /etc/resolv.conf
+            done
+        else
+            {
+                echo "nameserver 1.1.1.1"
+                echo "nameserver 8.8.8.8"
+            } > /etc/resolv.conf
+        fi
         ;;
     nak)
         ip addr flush dev "$interface" 2>/dev/null
